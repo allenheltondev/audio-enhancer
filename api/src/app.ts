@@ -115,9 +115,28 @@ export interface Deps {
     /** Invokes the proofreading worker without waiting for it. */
     start(job: ProofreadJob): Promise<void>;
   };
+  activity: {
+    /** Tells the shared badge chest that the user did something. `id` makes a repeat of the same occurrence count once. */
+    track(userId: string, action: ActivityAction, id: string): Promise<void>;
+  };
   newId(): string;
   now(): string;
 }
+
+/** The actions this app reports to the rsc-core badge chest (its `Track Activity` events). */
+export type ActivityAction = "recording.enhanced" | "recording.transcribed" | "recording.exported";
+
+/** Reports an activity without ever failing the caller: the state change it describes has already been saved. */
+export async function trackActivity(activity: Pick<Deps["activity"], "track">, userId: string, action: ActivityAction, occurrence: string): Promise<void> {
+  try {
+    await activity.track(userId, action, activityId(action, occurrence));
+  } catch (error) {
+    console.error("Could not track activity", action, error);
+  }
+}
+
+/** The idempotency key of one occurrence: the same transition of the same job always gives the same id. */
+export const activityId = (action: ActivityAction, occurrence: string) => `audio-enhancer:${action}:${occurrence}`;
 
 export interface HttpEvent {
   routeKey: string;
@@ -178,7 +197,9 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
   const status: TrackStatus | undefined = (await deps.storage.exists(track.enhancedKey)) ? "ENHANCED"
     : (await deps.storage.exists(track.failureKey)) ? "FAILED" : undefined;
   if (!status) return track;
-  return deps.tracks.patch(track, { status });
+  const updated = await deps.tracks.patch(track, { status });
+  if (status === "ENHANCED") await trackActivity(deps.activity, track.userId, "recording.enhanced", `${track.trackId}:${track.enhancedKey}`);
+  return updated;
 }
 
 export const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
@@ -198,6 +219,7 @@ async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
   await deps.storage.putJson(transcriptKey(track, "words.raw.json"), words);
   await deps.storage.putJson(transcriptKey(track, "words.json"), words);
   const ready = await deps.tracks.patch(track, { transcriptStatus: "READY", ...nextRevision(track), proofreadCorrections: 0, ...proofreadRunning(deps) });
+  await trackActivity(deps.activity, track.userId, "recording.transcribed", `${track.trackId}:${track.transcriptJob}`);
   return (await invokeProofreader(deps, ready)).track;
 }
 

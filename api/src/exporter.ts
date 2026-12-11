@@ -4,7 +4,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { transcriptKey, type ExportJob, type ExportStatus, type Track, type TrackExport } from "./app.js";
+import { trackActivity, transcriptKey, type Deps, type ExportJob, type ExportStatus, type Track, type TrackExport } from "./app.js";
 import { buildSrt } from "./captions.js";
 import { cutsDigest } from "./edits.js";
 import { renderFile } from "./render.js";
@@ -13,8 +13,8 @@ import type { Word } from "./transcript.js";
 export interface WorkerDeps {
   tracks: {
     get(userId: string, trackId: string): Promise<Track | undefined>;
-    /** Writes the export only if the track's export is still this one; a newer one may have replaced it. */
-    finishExport(track: Track, result: TrackExport): Promise<void>;
+    /** Writes the export only if the track's export is still this one; a newer one may have replaced it. Returns whether it did. */
+    finishExport(track: Track, result: TrackExport): Promise<boolean>;
   };
   storage: {
     download(key: string, path: string): Promise<void>;
@@ -22,6 +22,7 @@ export interface WorkerDeps {
     getJson(key: string): Promise<unknown>;
     putText(key: string, text: string, contentType: string): Promise<void>;
   };
+  activity: Deps["activity"];
 }
 
 const CONTENT_TYPES = { mp3: "audio/mpeg", wav: "audio/wav" } as const;
@@ -53,7 +54,9 @@ export async function runExport(deps: WorkerDeps, job: ExportJob, workDir = tmpd
         await deps.storage.putText(captionsKey, srt, "application/x-subrip");
       }
     }
-    await deps.tracks.finishExport(track, { ...current, status: "READY", cutsDigest: cutsDigest(cuts), ...(captionsKey ? { captionsKey } : {}) });
+    const saved = await deps.tracks.finishExport(track, { ...current, status: "READY", cutsDigest: cutsDigest(cuts), ...(captionsKey ? { captionsKey } : {}) });
+    // Only when this export became the track's result. A failure to report it is logged and never turns the export into FAILED.
+    if (saved) await trackActivity(deps.activity, track.userId, "recording.exported", `${track.trackId}:${current.exportId}`);
     return "READY";
   } catch (error) {
     console.error(error);

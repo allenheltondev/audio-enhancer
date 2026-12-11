@@ -7,6 +7,7 @@ import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { putActivity } from "./activity.js";
 import { handle, type Deps, type HttpEvent, type HttpResult, type Track } from "./app.js";
 
 function required(name: string): string {
@@ -113,6 +114,7 @@ const deps: Deps = {
       await lambda.send(new InvokeCommand({ FunctionName: PROOFREAD_FUNCTION, InvocationType: "Event", Payload: JSON.stringify(job) }));
     },
   },
+  activity: { track: putActivity },
   newId: randomUUID,
   now: () => new Date().toISOString(),
 };

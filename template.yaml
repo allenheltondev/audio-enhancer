@@ -4,13 +4,25 @@ Description: Audio enhancer - media bucket, tracks table, track API, export and 
 
 Parameters:
   Environment: { Type: String, Default: sandbox, AllowedPattern: '^[a-z0-9-]+$' }
-  UserPoolId: { Type: String, Description: Cognito user pool that signs the API's access tokens }
-  UserPoolClientId: { Type: String, Description: Cognito app client the web app signs in with }
+  # Published by the shared rsc-core stack. Typed SSM parameters are read by CloudFormation at deploy time
+  # (they work in !Sub and !Ref anywhere, including the JWT authorizer SAM turns into an OpenAPI definition).
+  UserPoolId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /readysetcloud/auth/user-pool-id
+    Description: SSM parameter holding the Cognito user pool that signs the API's ID tokens (shared rsc-core)
+  UserPoolClientId:
+    Type: AWS::SSM::Parameter::Value<String>
+    Default: /readysetcloud/auth/user-pool-client-id
+    Description: SSM parameter holding the Cognito app client the web app signs in with (shared rsc-core)
   AllowedOrigins: { Type: CommaDelimitedList, Default: 'http://localhost:5173' }
   ProofreadModel:
     Type: String
     Default: anthropic.claude-sonnet-5-5
     Description: Claude model in Amazon Bedrock (bedrock-mantle model ID) that proofreads transcripts. The account needs access to it.
+
+Globals:
+  Function:
+    Architectures: [arm64] # as in rsc-core; the export image is built for the same architecture (api/export.Dockerfile)
 
 Resources:
   MediaBucket:
@@ -75,7 +87,7 @@ Resources:
     Properties:
       CodeUri: api/
       Handler: src/lambda.handler
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Timeout: 15
       MemorySize: 256
       Environment:
@@ -86,6 +98,10 @@ Resources:
           EXPORT_FUNCTION: !Ref ExportFunction
           PROOFREAD_FUNCTION: !Ref ProofreadFunction
       Policies:
+        - Statement: # Track Activity events for the shared badge chest (rsc-core), on the default bus
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
         - DynamoDBCrudPolicy: { TableName: !Ref TracksTable }
         - LambdaInvokePolicy: { FunctionName: !Ref ExportFunction }
         - LambdaInvokePolicy: { FunctionName: !Ref ProofreadFunction }
@@ -117,14 +133,13 @@ Resources:
         Format: esm
         OutExtension: ['.js=.mjs']
         Banner: ['js=import { createRequire } from "node:module"; const require = createRequire(import.meta.url);']
-        Target: es2022
+        Target: node24
 
   # Renders an edited track with ffmpeg; the API invokes it asynchronously. A container image so it can carry ffmpeg.
   ExportFunction:
     Type: AWS::Serverless::Function
     Properties:
       PackageType: Image
-      Architectures: [x86_64]
       Timeout: 900
       MemorySize: 3008
       EphemeralStorage: { Size: 4096 } # a 1 GB upload plus the rendered file
@@ -148,6 +163,9 @@ Resources:
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:UpdateItem]
               Resource: !GetAtt TracksTable.Arn
+            - Effect: Allow # Track Activity events for the shared badge chest (rsc-core), on the default bus
+              Action: events:PutEvents
+              Resource: !Sub arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
     Metadata:
       DockerContext: ./api
       Dockerfile: export.Dockerfile
@@ -159,7 +177,7 @@ Resources:
     Properties:
       CodeUri: api/
       Handler: src/proofread-lambda.handler
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Timeout: 900
       MemorySize: 512
       Environment:
@@ -190,7 +208,7 @@ Resources:
         Format: esm
         OutExtension: ['.js=.mjs']
         Banner: ['js=import { createRequire } from "node:module"; const require = createRequire(import.meta.url);']
-        Target: es2022
+        Target: node24
 
 Outputs:
   ApiUrl: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com' }

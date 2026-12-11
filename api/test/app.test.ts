@@ -13,6 +13,8 @@ function world() {
   const transcribed: { jobName: string; mediaKey: string; outputKey: string; maxSpeakers: number }[] = [];
   const exported: ExportJob[] = [];
   const proofreads: ProofreadJob[] = [];
+  const activities: { userId: string; action: string; id: string }[] = [];
+  const failing = { activity: false };
   let ids = 0;
   const deps: Deps = {
     tracks: {
@@ -46,6 +48,12 @@ function world() {
     proofreader: {
       async start(job) { proofreads.push(job); },
     },
+    activity: {
+      async track(userId, action, id) {
+        if (failing.activity) throw new Error("EventBridge is down");
+        activities.push({ userId, action, id });
+      },
+    },
     newId: () => `track-${++ids}`,
     now: () => "2026-01-01T00:00:00.000Z",
   };
@@ -56,7 +64,7 @@ function world() {
     const result = await handle(deps, event);
     return { status: result.statusCode, body: JSON.parse(result.body) };
   };
-  return { call, deps, objects, started, transcribed, json, jobs, exported, proofreads, tracks };
+  return { call, deps, objects, started, transcribed, json, jobs, exported, proofreads, tracks, activities, failing };
 }
 const upload = { filename: "my episode.m4a", contentType: "audio/mp4" };
 
@@ -535,4 +543,67 @@ test("proofread: another user cannot start, revert or see it", async () => {
   }
   assert.equal(w.proofreads.length, 1);
   assert.equal((await get(w)).corrections, 2);
+});
+
+test("activity: finishing enhancement is reported once, with a stable id, and not again on later refreshes", async () => {
+  const { call, objects, activities } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" });
+  await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(activities, [], "still enhancing");
+  objects.add("enhanced/track-1.out");
+  for (let i = 0; i < 3; i++) await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(activities, [{ userId: "alice", action: "recording.enhanced", id: "audio-enhancer:recording.enhanced:track-1:enhanced/track-1.out" }]);
+});
+
+test("activity: a failed enhancement reports nothing", async () => {
+  const { call, objects, activities } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" });
+  objects.add("failed/track-1-error.out");
+  await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(activities, []);
+});
+
+test("activity: a ready transcript is reported once per job, and a failed one not at all", async () => {
+  const { call, objects, transcribed, json, jobs, activities } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" });
+  const first = transcribed[0]!.jobName;
+  jobs.set(first, "FAILED");
+  await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(activities, []);
+
+  await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" });
+  const second = transcribed[1]!.jobName;
+  assert.notEqual(second, first);
+  assert.deepEqual(activities, [], "still transcribing");
+  json.set("transcripts/alice/track-1/provider.json", providerOutput);
+  jobs.set(second, "COMPLETED");
+  for (let i = 0; i < 3; i++) await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(activities, [{ userId: "alice", action: "recording.transcribed", id: `audio-enhancer:recording.transcribed:track-1:${second}` }]);
+});
+
+test("activity: a failure to report it does not fail the request or lose the transition", async () => {
+  const { call, objects, activities, failing, transcribed, json, jobs } = world();
+  failing.activity = true;
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" });
+  objects.add("enhanced/track-1.out");
+  const enhanced = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(enhanced.status, 200);
+  assert.equal(enhanced.body.track.status, "ENHANCED");
+
+  await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" });
+  json.set("transcripts/alice/track-1/provider.json", providerOutput);
+  jobs.set(transcribed[0]!.jobName, "COMPLETED");
+  const transcript = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(transcript.status, 200);
+  assert.equal(transcript.body.track.transcriptStatus, "READY");
+  assert.equal(transcript.body.track.proofreadStatus, "RUNNING", "proofreading still starts");
+  assert.deepEqual(activities, []);
 });

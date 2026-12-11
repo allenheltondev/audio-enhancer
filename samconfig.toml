@@ -1,6 +1,8 @@
 version = 0.1
 
-# UserPoolId and UserPoolClientId are asked for on the first `sam deploy --guided`.
+# The Cognito user pool and app client come from the shared rsc-core SSM parameters
+# (/readysetcloud/auth/user-pool-id and /readysetcloud/auth/user-pool-client-id), so there is nothing to enter for them.
+# Deploy rsc-core first. Override the UserPoolId / UserPoolClientId parameters only to use a different SSM parameter.
 [default.deploy.parameters]
 stack_name = "audio-enhancer-sandbox"
 resolve_s3 = true

@@ -222,10 +222,11 @@ function workerWorld(track: Track, objects: Record<string, string>) {
   const path = (key: string) => join(root, key.replaceAll("/", "__"));
   for (const [key, file] of Object.entries(objects)) copyFileSync(file, path(key));
   const finished: TrackExport[] = [];
+  const activities: { userId: string; action: string; id: string }[] = [];
   const deps: WorkerDeps = {
     tracks: {
       async get(userId, trackId) { return userId === track.userId && trackId === track.trackId ? track : undefined; },
-      async finishExport(_track, result) { finished.push(result); },
+      async finishExport(_track, result) { finished.push(result); return true; },
     },
     storage: {
       async download(key, to) { copyFileSync(path(key), to); },
@@ -233,8 +234,9 @@ function workerWorld(track: Track, objects: Record<string, string>) {
       async getJson(key) { return JSON.parse(readFileSync(path(key), "utf8")); },
       async putText(key, text) { writeFileSync(path(key), text); },
     },
+    activity: { async track(userId, action, id) { activities.push({ userId, action, id }); } },
   };
-  return { deps, finished, path };
+  return { deps, finished, path, activities };
 }
 
 ffmpegTest("worker: renders the edited audio and captions, and records READY", async () => {
@@ -278,4 +280,30 @@ ffmpegTest("worker: no ready transcript means no captions; a missing source mean
   const old = workerWorld(track, { "raw/u/t/a.wav": audio });
   assert.equal(await runExport(old.deps, { userId: "u", trackId: "t", exportId: "e1" }, dir), undefined);
   assert.equal(old.finished.length, 0);
+});
+
+ffmpegTest("worker: reports the export once, with a stable id; an old or failed one reports nothing; a reporting failure changes nothing", async () => {
+  const audio = join(dir, "worker-activity.wav");
+  writeTones(audio, [300], 44100, 1);
+  const exp: TrackExport = { exportId: "e3", status: "RUNNING", format: "wav", source: "raw", startedAt: "", audioKey: "exports/u/t/e3.wav", cutsDigest: "" };
+  const track: Track = { userId: "u", trackId: "t", filename: "a.wav", contentType: "audio/wav", status: "UPLOADING", rawKey: "raw/u/t/a.wav", createdAt: "", export: exp };
+  const job = { userId: "u", trackId: "t", exportId: "e3" };
+
+  const ok = workerWorld(track, { "raw/u/t/a.wav": audio });
+  assert.equal(await runExport(ok.deps, job, dir), "READY");
+  assert.deepEqual(ok.activities, [{ userId: "u", action: "recording.exported", id: "audio-enhancer:recording.exported:t:e3" }]);
+
+  const failed = workerWorld(track, {});
+  assert.equal(await runExport(failed.deps, job, dir), "FAILED");
+  assert.deepEqual(failed.activities, []);
+
+  const replaced = workerWorld(track, { "raw/u/t/a.wav": audio });
+  replaced.deps.tracks.finishExport = async () => false; // a newer export took the track over
+  assert.equal(await runExport(replaced.deps, job, dir), "READY");
+  assert.deepEqual(replaced.activities, []);
+
+  const down = workerWorld(track, { "raw/u/t/a.wav": audio });
+  down.deps.activity.track = async () => { throw new Error("EventBridge is down"); };
+  assert.equal(await runExport(down.deps, job, dir), "READY");
+  assert.deepEqual(down.finished.map((result) => result.status), ["READY"], "the export is still recorded READY, and only once");
 });

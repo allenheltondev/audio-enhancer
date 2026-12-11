@@ -8,6 +8,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { Upload } from "@aws-sdk/lib-storage";
 import type { ExportJob, Track } from "./app.js";
+import { putActivity } from "./activity.js";
 import { runExport, type WorkerDeps } from "./exporter.js";
 
 function required(name: string): string {
@@ -22,6 +23,7 @@ const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions
 const s3 = new S3Client({});
 
 const deps: WorkerDeps = {
+  activity: { track: putActivity },
   tracks: {
     async get(userId, trackId) {
       return (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, trackId } }))).Item as Track | undefined;
@@ -31,8 +33,9 @@ const deps: WorkerDeps = {
         await db.send(new UpdateCommand({ TableName: TABLE, Key: { userId: track.userId, trackId: track.trackId },
           UpdateExpression: "SET #export = :export", ConditionExpression: "#export.exportId = :id",
           ExpressionAttributeNames: { "#export": "export" }, ExpressionAttributeValues: { ":export": result, ":id": result.exportId } }));
+        return true;
       } catch (error) {
-        if (error instanceof Error && error.name === "ConditionalCheckFailedException") return; // a newer export replaced this one
+        if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false; // a newer export replaced this one
         throw error;
       }
     },

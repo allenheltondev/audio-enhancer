@@ -34,9 +34,16 @@ It runs on CPU if there is no GPU, at roughly 2x the audio's length for `--nfe 8
 
 ```powershell
 sam build                      # needs Docker running: the export worker is a container image with ffmpeg
-sam deploy --guided            # asks for your Cognito UserPoolId and UserPoolClientId
+sam deploy --guided            # nothing to type for Cognito: the stack reads it from the shared rsc-core SSM parameters
 ./scripts/deploy-endpoint.ps1  # builds the GPU image (downloads the model) and creates the endpoint
 ```
+
+Sign-in comes from the shared `rsc-core` stack, so deploy that first. This stack reads the Cognito
+user pool and app client from its SSM parameters `/readysetcloud/auth/user-pool-id` and
+`/readysetcloud/auth/user-pool-client-id` (the `UserPoolId` and `UserPoolClientId` parameters default to
+those names; override one only to point at a different pool). All functions run on arm64: the API and
+proofreading on `nodejs24.x`, the export worker on the Node 24 Lambda image with arm64 ffmpeg
+(`api/export.Dockerfile` says how to build it for x86_64 instead).
 
 The endpoint costs nothing while idle, but the first job after idle waits several minutes for a
 GPU instance to start.
@@ -48,7 +55,14 @@ still work; proofreading just reports FAILED.
 
 ## 3. API
 
-Every request needs `Authorization: <Cognito access token>`.
+Every request needs `Authorization: <Cognito ID token>` from the shared user pool, the token the Ready, Set,
+Cloud apps already send. The API reads the user from its `sub` claim.
+
+The API and the export worker also send `Track Activity` events (source `audio-enhancer`) to the default
+EventBridge bus for rsc-core's badge chest: `recording.enhanced` when an enhancement finishes,
+`recording.transcribed` when a transcript is ready and `recording.exported` when an export is ready. Each
+carries an id built from the track and the job, so a retry counts once. Badges for these actions must still
+be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the events are ignored.
 
 | Request | Result |
 |---|---|

@@ -32,6 +32,7 @@ def _enhance(source: Path, destination: Path) -> None:
 @app.get("/ping")
 def ping():
     if not torch.cuda.is_available():
+        logger.error("PyTorch (CUDA %s) cannot use a GPU on this host", torch.version.cuda)
         return JSONResponse(status_code=503, content={"status": "no GPU"})
     return {"status": "ok"}
 

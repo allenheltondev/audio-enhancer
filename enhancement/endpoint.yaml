@@ -82,6 +82,8 @@ Resources:
               - !If [HasThirdType, { InstanceType: !Select [2, !Ref InstanceTypes], Priority: 3 }, !Ref AWS::NoValue]
             - !Ref AWS::NoValue
           InitialVariantWeight: 1
+          # The image's CUDA 12.1 needs a newer NVIDIA driver than the default host image for g5 and g4dn carries.
+          InferenceAmiVersion: al2-ami-sagemaker-inference-gpu-2
 
   Endpoint:
     Type: AWS::SageMaker::Endpoint

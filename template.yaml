@@ -25,6 +25,12 @@ Parameters:
     Type: String
     Default: anthropic.claude-sonnet-5-5
     Description: Claude model in Amazon Bedrock (bedrock-mantle model ID) that proofreads transcripts. The account needs access to it.
+  BookedApiUrl:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional base URL of the Booked API (e.g. https://api.booked.readysetcloud.io). When set, a track can be linked to the
+      blog post it narrates and proofreading checks the transcript against the post. Empty turns the feature off.
 
 # Both must be set for the custom domain resources to deploy; one without the other is a no-op, not a deploy error.
 Conditions:
@@ -170,6 +176,7 @@ Resources:
           ENHANCEMENT_ENDPOINT: !Sub audio-enhancer-${Environment}
           EXPORT_FUNCTION: !Ref ExportFunction
           PROOFREAD_FUNCTION: !Ref ProofreadFunction
+          BOOKED_API_URL: !Ref BookedApiUrl # called with the caller's own ID token; no IAM involved
       Policies:
         - Statement: # Track Activity events for the shared badge chest (rsc-core), on the default bus
             - Effect: Allow
@@ -199,6 +206,9 @@ Resources:
         Proofread: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/proofread' } }
         RevertProofread: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/proofread' } }
         RevertCorrections: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/proofread/revert' } }
+        ListPosts: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /posts } }
+        LinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/tracks/{trackId}/post' } }
+        UnlinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/post' } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -262,7 +272,7 @@ Resources:
         MaximumRetryAttempts: 0 # a failed run is reported as FAILED and the user runs it again
       Policies:
         - Statement:
-            - Effect: Allow
+            - Effect: Allow # transcripts/<user>/<track>/ also holds script.json, a linked post's text
               Action: [s3:GetObject, s3:PutObject]
               Resource: !Sub '${MediaBucket.Arn}/transcripts/*'
             - Effect: Allow

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
 import { handle, type Deps, type ExportJob, type HttpEvent, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
 import { cutsDigest } from "../src/edits.js";
+import { BookedError, type Booked, type BlogPostWithText } from "../src/booked.js";
 
 function world() {
   const tracks = new Map<string, Track>();
@@ -58,7 +59,7 @@ function world() {
     now: () => "2026-01-01T00:00:00.000Z",
   };
   const call = async (user: string | undefined, routeKey: string, options: { trackId?: string; body?: unknown } = {}) => {
-    const event: HttpEvent = { routeKey, pathParameters: { trackId: options.trackId },
+    const event: HttpEvent = { routeKey, pathParameters: { trackId: options.trackId }, headers: { authorization: `Bearer token-of-${user}` },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       requestContext: user === undefined ? {} : { authorizer: { jwt: { claims: { sub: user } } } } };
     const result = await handle(deps, event);
@@ -606,4 +607,120 @@ test("activity: a failure to report it does not fail the request or lose the tra
   assert.equal(transcript.body.track.transcriptStatus, "READY");
   assert.equal(transcript.body.track.proofreadStatus, "RUNNING", "proofreading still starts");
   assert.deepEqual(activities, []);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Linking a Booked blog post
+
+const postRoute = "PUT /tracks/{trackId}/post";
+const unlinkRoute = "DELETE /tracks/{trackId}/post";
+const scriptKey = "transcripts/alice/track-1/script.json";
+const POSTS: BlogPostWithText[] = [
+  { contentId: "c-2", title: "Studio sound at home", publishDate: "2026-11-02", url: "https://blog.example/studio", markdown: "# Studio sound\n\nA **quiet** room, and [a mic](https://x.example).\n\n```sh\nffmpeg -i in.wav\n```" },
+  { contentId: "c-1", title: "Only code", publishDate: "2026-10-01", url: null, markdown: "```\nnothing to read\n```" },
+];
+
+/** A world with Booked turned on; `failWith` makes every Booked call fail. */
+function bookedWorld() {
+  const w = world();
+  const calls: { op: string; authorization: string }[] = [];
+  const state: { failWith?: BookedError } = {};
+  const booked: Booked = {
+    async listPosts(authorization) {
+      calls.push({ op: "list", authorization });
+      if (state.failWith) throw state.failWith;
+      return POSTS.map(({ markdown: _m, ...post }) => post);
+    },
+    async getPost(authorization, contentId) {
+      calls.push({ op: `get ${contentId}`, authorization });
+      if (state.failWith) throw state.failWith;
+      const post = POSTS.find((p) => p.contentId === contentId);
+      if (!post) throw new BookedError("not_found", "no such post");
+      return post;
+    },
+  };
+  w.deps.booked = booked;
+  return { ...w, calls, state };
+}
+
+test("booked: lists posts with the caller's own token, and says the feature is on", async () => {
+  const w = bookedWorld();
+  const listed = await w.call("alice", "GET /posts");
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.body.posts.map((p: { contentId: string }) => p.contentId), ["c-2", "c-1"]);
+  assert.equal(listed.body.posts[0].markdown, undefined);
+  assert.deepEqual(w.calls, [{ op: "list", authorization: "Bearer token-of-alice" }]);
+  await w.call("alice", "POST /tracks", { body: upload });
+  assert.equal((await get(w)).bookedEnabled, true);
+});
+
+test("booked: linking stores the post on the track and its spoken text next to the transcript, without rerunning proofreading", async () => {
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  const linked = await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } });
+  assert.equal(linked.status, 200);
+  assert.deepEqual(linked.body.track.post, { contentId: "c-2", title: "Studio sound at home", url: "https://blog.example/studio" });
+  assert.deepEqual(w.json.get(scriptKey), { contentId: "c-2", script: "Studio sound\n\nA quiet room, and a mic." });
+  assert.deepEqual(w.calls, [{ op: "get c-2", authorization: "Bearer token-of-alice" }]);
+  assert.equal(w.proofreads.length, 0);
+  assert.deepEqual((await get(w)).post, linked.body.track.post);
+
+  const unlinked = await w.call("alice", unlinkRoute, { trackId: "track-1" });
+  assert.equal(unlinked.status, 200);
+  assert.equal(unlinked.body.track.post, undefined);
+  assert.equal(w.tracks.get("alice/track-1")!.post, undefined);
+  assert.equal((await w.call("alice", unlinkRoute, { trackId: "track-1" })).status, 200, "unlinking twice is fine");
+  assert.equal(w.proofreads.length, 0);
+});
+
+test("booked: linking keeps fields another request changed meanwhile (a partial update)", async () => {
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  const getPost = w.deps.booked!.getPost;
+  w.deps.booked!.getPost = async (authorization, id) => {
+    await w.call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 1, end: 2 }] } });
+    return getPost(authorization, id);
+  };
+  await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } });
+  const track = w.tracks.get("alice/track-1")!;
+  assert.deepEqual(track.cuts, [{ start: 1, end: 2 }]);
+  assert.equal(track.post?.contentId, "c-2");
+});
+
+test("booked: bad requests, missing posts, posts with nothing to read and other users' tracks change nothing", async () => {
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  assert.equal((await w.call("alice", postRoute, { trackId: "track-1", body: {} })).status, 400);
+  assert.equal((await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "nope" } })).status, 404);
+  assert.equal((await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-1" } })).status, 422);
+  assert.equal((await w.call("bob", postRoute, { trackId: "track-1", body: { contentId: "c-2" } })).status, 404);
+  assert.equal((await w.call("bob", unlinkRoute, { trackId: "track-1" })).status, 404);
+  assert.equal(w.tracks.get("alice/track-1")!.post, undefined);
+  assert.equal(w.json.has(scriptKey), false);
+});
+
+test("booked: a token Booked refuses is a 403 the app can explain (never our own 401), and an outage is a 502", async () => {
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  w.state.failWith = new BookedError("unauthorized", "refused");
+  for (const [route, options] of [["GET /posts", {}], [postRoute, { trackId: "track-1", body: { contentId: "c-2" } }]] as const) {
+    const refused = await w.call("alice", route, options);
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.code, "BOOKED_UNAUTHORIZED");
+    assert.match(refused.body.message, /Booked doesn't accept this app's sign-in yet/);
+  }
+  w.state.failWith = new BookedError("unavailable", "down");
+  const down = await w.call("alice", "GET /posts");
+  assert.equal(down.status, 502);
+  assert.equal(down.body.code, "BOOKED_UNAVAILABLE");
+  assert.equal(w.tracks.get("alice/track-1")!.post, undefined);
+});
+
+test("booked: with no Booked API URL the feature is off: no posts, no linking, and the track says so", async () => {
+  const w = world();
+  await w.call("alice", "POST /tracks", { body: upload });
+  assert.equal((await get(w)).bookedEnabled, false);
+  assert.equal((await w.call("alice", "GET /posts")).status, 404);
+  assert.equal((await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } })).status, 404);
+  assert.equal((await w.call("alice", unlinkRoute, { trackId: "track-1" })).status, 200, "unlinking needs no Booked");
 });

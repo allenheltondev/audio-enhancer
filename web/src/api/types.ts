@@ -29,6 +29,22 @@ export interface Track extends TrackSummary {
   corrections: number;
   /** Changes whenever the transcript's words are rewritten (proofreading finished, reverts): fetch them again. */
   transcriptRevision: number;
+  /** Whether blog posts can be linked (the API is connected to Booked). */
+  bookedEnabled?: boolean;
+  /** The blog post this recording narrates; proofreading checks the transcript against its text. */
+  post?: LinkedPost;
+}
+
+export interface LinkedPost {
+  contentId: string;
+  title: string;
+  url: string | null;
+}
+
+/** A published blog post in Booked. */
+export interface BlogPost extends LinkedPost {
+  /** YYYY-MM-DD */
+  publishDate: string | null;
 }
 
 export type ExportFormat = "mp3" | "wav";
@@ -85,6 +101,11 @@ export interface ApiClient {
   revertProofread(trackId: string): Promise<Track>;
   /** Puts back what Transcribe heard for the given corrected words. Word indices do not change. */
   revertCorrections(trackId: string, indices: number[]): Promise<Track>;
+  /** Published blog posts in Booked, newest first. */
+  listPosts(): Promise<BlogPost[]>;
+  /** Links the blog post the recording narrates. Does not proofread again by itself. */
+  linkPost(trackId: string, contentId: string): Promise<Track>;
+  unlinkPost(trackId: string): Promise<Track>;
 }
 
 export class ApiError extends Error {

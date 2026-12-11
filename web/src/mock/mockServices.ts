@@ -2,8 +2,9 @@
 // and resets on reload, except saved transcript edits, which are kept in sessionStorage. Enhancement,
 // transcription, proofreading and export finish after a short simulated delay; a file whose name
 // contains "fail" fails them, to show the error states. Proofreading corrects a few mistakes seeded
-// into the sample transcript (see mockProofread.ts).
-import type { ApiClient, Cut, Track, Word } from "../api/types";
+// into the sample transcript (see mockProofread.ts), and two more when the track is linked to the
+// blog post the sample narrates.
+import type { ApiClient, BlogPost, Cut, Track, Word } from "../api/types";
 import { ApiError, contentTypeOf } from "../api/types";
 import { cutsDigest, deletedFromCuts, toEditedTime } from "../transcript/cuts";
 import enhancedUrl from "./sample-enhanced.mp3";
@@ -21,6 +22,18 @@ const cutsKey = (trackId: string) => `mock.cuts.${trackId}`;
 const FAIL_SAVES_KEY = "mock.failSaves";
 /** Set this sessionStorage key to make proofreading fail. */
 const FAIL_PROOFREAD_KEY = "mock.failProofread";
+/** Set this sessionStorage key to make Booked refuse the sign-in, as it does until it trusts this app's client. */
+const BOOKED_REFUSES_KEY = "mock.bookedRefuses";
+/** Blog posts in the mock's Booked. The first is the one the sample recording narrates. */
+const POSTS: BlogPost[] = [
+  { contentId: "post-home-studio", title: "How to make a home recording sound like a studio", publishDate: "2026-11-18",
+    url: "https://blog.example.com/home-recording-studio-sound" },
+  { contentId: "post-cost-traps", title: "Serverless cost traps I keep falling into", publishDate: "2026-10-02", url: "https://blog.example.com/serverless-cost-traps" },
+  { contentId: "post-weekend", title: "What I learned shipping a side project in a weekend", publishDate: "2026-08-14", url: "https://blog.example.com/weekend-project" },
+  { contentId: "post-events", title: "Event-driven architecture without the buzzwords", publishDate: "2026-06-30", url: null },
+];
+/** Proofreading uses the post's text only for the post the sample narrates; the others do not match it. */
+const SAMPLE_POST = POSTS[0]!.contentId;
 /** What the mock's Transcribe "heard" for every recording. */
 const RAW_WORDS: readonly Word[] = withTranscribeMistakes(sampleTranscript.words);
 const corrections = (words: readonly Word[]) => words.filter((w) => w.original !== undefined).length;
@@ -86,7 +99,7 @@ export function createMockApi(): ApiClient {
     if (track.proofreadStatus === "RUNNING" && track.proofreadDoneAt! <= Date.now()) {
       if (sessionStorage.getItem(FAIL_PROOFREAD_KEY)) track.proofreadStatus = "FAILED";
       else {
-        const words = mockProofread(RAW_WORDS);
+        const words = mockProofread(RAW_WORDS, { withScript: track.post?.contentId === SAMPLE_POST });
         Object.assign(track, { words, proofreadStatus: "DONE", corrections: corrections(words), transcriptRevision: track.transcriptRevision + 1 });
       }
     }
@@ -102,7 +115,13 @@ export function createMockApi(): ApiClient {
 
   const view = (track: MockTrack): Track => {
     const { enhanceDoneAt: _e, transcribeDoneAt: _t, exportDoneAt: _x, proofreadDoneAt: _p, uploadedUrl: _u, words: _w, ...shown } = track;
-    return { ...shown, cuts: [...shown.cuts], export: shown.export && { ...shown.export } };
+    return { ...shown, cuts: [...shown.cuts], export: shown.export && { ...shown.export }, post: shown.post && { ...shown.post }, bookedEnabled: true };
+  };
+
+  const refuses = () => {
+    if (sessionStorage.getItem(BOOKED_REFUSES_KEY)) {
+      throw new ApiError(403, "Booked doesn't accept this app's sign-in yet. Booked needs this app's client id in its trusted clients.");
+    }
   };
 
   return {
@@ -205,6 +224,26 @@ export function createMockApi(): ApiClient {
         return { ...rest, text: original };
       });
       if (changed) Object.assign(track, { corrections: corrections(track.words), transcriptRevision: track.transcriptRevision + 1 });
+      return view(track);
+    },
+    async listPosts() {
+      await wait(400);
+      refuses();
+      return POSTS.map((post) => ({ ...post }));
+    },
+    async linkPost(trackId, contentId) {
+      await wait(400);
+      refuses();
+      const track = find(trackId);
+      const post = POSTS.find((p) => p.contentId === contentId);
+      if (!post) throw new ApiError(404, "That post was not found in Booked.");
+      track.post = { contentId: post.contentId, title: post.title, url: post.url };
+      return view(track);
+    },
+    async unlinkPost(trackId) {
+      await wait(200);
+      const track = find(trackId);
+      track.post = undefined;
       return view(track);
     },
   };

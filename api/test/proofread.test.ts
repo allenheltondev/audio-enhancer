@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyCorrections, checkCorrection, chunkPrompt, CORRECTION_INSTRUCTIONS, GLOSSARY_INSTRUCTIONS, mergeGlossaries, proofread,
-  ranges, revertWords, ProofreadError, type Correction, type Model, type ModelRequest } from "../src/proofread.js";
+  ranges, revertWords, ProofreadError, SCRIPT_INSTRUCTIONS, type Correction, type Model, type ModelRequest } from "../src/proofread.js";
 import { runProofread, type ProofreadDeps } from "../src/proofread-worker.js";
 import { buildSrt } from "../src/captions.js";
 import type { ProofreadJob, Track } from "../src/app.js";
@@ -164,7 +164,56 @@ test("proofread: the job fails only when the glossary pass or every chunk fails"
   const words = sentence(["a", "b", "c"]);
   await assert.rejects(proofread(words, { async generate() { throw new Error("no access"); } }, { sleep: noSleep }), ProofreadError);
   await assert.rejects(proofread(words, fakeModel(() => { throw new Error("down"); }).model, { sleep: noSleep }), ProofreadError);
-  assert.deepEqual(await proofread([], fakeModel(() => answer()).model), { words: [], corrections: 0, chunks: 0, failedChunks: 0 });
+  assert.deepEqual(await proofread([], fakeModel(() => answer()).model), { words: [], corrections: 0, chunks: 0, failedChunks: 0, scriptChunks: 0 });
+});
+
+// With a script (a linked blog post)
+
+const POST = "Serverless apps scale to zero when nobody uses them. I keep every order in Amazon DynamoDB with a single table design, and the partition key is the customer.";
+/** Chunk 0 is read from POST (with two misheard names); chunk 1 is an ad-lib that is not in it. */
+const narrated = [
+  ...sentence(["I", "keep", "every", "order", "in", "amazon", "dynamo", "db", "with", "a", "single", "table", "design,", "and", "the", "partition", "key", "is", "the", "customer."]),
+  ...sentence(["my", "dog", "barked", "at", "the", "mailman", "twice", "this", "morning", "so", "sorry", "about", "the", "noise", "in", "the", "background", "here", "folks", "okay."], "spk_0", 20),
+];
+
+test("proofread with a script: a chunk that matches gets the excerpt instead of the glossary; one that does not falls back to it", async () => {
+  const { model, requests } = fakeModel((request) => request.instructions === SCRIPT_INSTRUCTIONS
+    ? answer({ first: 5, last: 5, text: "Amazon" }, { first: 6, last: 7, text: "DynamoDB" })
+    : answer({ first: 5, last: 5, text: "mail carrier" }));
+  const result = await proofread(narrated, model, { sleep: noSleep, chunkWords: 20, contextWords: 3, script: POST });
+  assert.equal(result.scriptChunks, 1);
+  const byKind = (instructions: string) => requests.filter((r) => r.instructions === instructions);
+  assert.equal(byKind(GLOSSARY_INSTRUCTIONS).length, 1, "the glossary is built for the chunk without an excerpt");
+  const [scripted] = byKind(SCRIPT_INSTRUCTIONS);
+  assert.ok(scripted);
+  assert.match(scripted.prompt, /<script_excerpt>\n.*Amazon DynamoDB with a single table design.*\n<\/script_excerpt>/s);
+  assert.match(scripted.prompt, /<words>\n\(Speaker 1\)\n0 I\n/);
+  assert.equal(scripted.context, undefined, "no glossary in a scripted chunk");
+  const [fallback] = byKind(CORRECTION_INSTRUCTIONS);
+  assert.match(fallback!.prompt, /<words>\n\(Speaker 1\)\n0 my\n/);
+  assert.match(fallback!.context!, /<glossary>/);
+  assert.deepEqual(result.words.slice(5, 7).map((x) => [x.text, x.original]), [["Amazon", "amazon"], ["DynamoDB", "dynamo db"]]);
+  assert.equal(result.words[24]!.text, "mail carrier", "the fallback chunk's corrections apply too");
+});
+
+test("proofread with a script: every chunk matching skips the glossary, and corrections are still checked word by word", async () => {
+  const { model, requests } = fakeModel(() => answer(
+    { first: 6, last: 7, text: "DynamoDB" },
+    { first: 9, last: 13, text: "single-table design" }, // merges 5 words: too many
+    { first: 0, last: 0, text: "I keep every order in Amazon" }, // adds words
+  ));
+  const result = await proofread(narrated.slice(0, 20), model, { sleep: noSleep, chunkWords: 20, script: POST, log: () => {} });
+  assert.equal(requests.filter((r) => r.instructions === GLOSSARY_INSTRUCTIONS).length, 0);
+  assert.equal(result.corrections, 1);
+  assert.deepEqual(result.words.map((x) => x.text), ["I", "keep", "every", "order", "in", "amazon", "DynamoDB", "with", "a", "single", "table", "design,",
+    "and", "the", "partition", "key", "is", "the", "customer."]);
+});
+
+test("proofread with a script: a failed glossary only fails the chunks that needed it", async () => {
+  const { model } = fakeModel(() => answer({ first: 6, last: 7, text: "DynamoDB" }), () => { throw new Error("glossary down"); });
+  const result = await proofread(narrated, model, { sleep: noSleep, chunkWords: 20, script: POST, log: () => {} });
+  assert.equal(result.failedChunks, 1);
+  assert.equal(result.corrections, 1);
 });
 
 test("revertWords: restores text from original; a merged word stays one word", () => {
@@ -252,6 +301,33 @@ test("worker: reverted while running, it puts the untouched words back and recor
   assert.equal(await runProofread(deps, job, quiet), undefined);
   assert.equal(tracks.get("alice/t1")?.proofreadStatus, "NONE");
   assert.deepEqual(json.get("transcripts/alice/t1/words.json"), { words: raw });
+});
+
+test("worker: a linked post's script is used when present", async () => {
+  const { deps, job, json, requests } = workerWorld({ post: { contentId: "c-1", title: "Airtable", url: null } });
+  const raw = sentence(["we", "love", "air", "table", "a", "lot", "for", "planning", "the", "whole", "team's", "work."]);
+  json.set("transcripts/alice/t1/words.raw.json", { words: raw });
+  json.set("transcripts/alice/t1/script.json", { contentId: "c-1", script: "Honestly, we love Airtable a lot for planning the whole team's work." });
+  assert.equal(await runProofread(deps, job, quiet), "DONE");
+  assert.deepEqual(requests.map((r) => r.instructions), [SCRIPT_INSTRUCTIONS]);
+  assert.match(requests[0]!.prompt, /<script_excerpt>\nHonestly, we love Airtable a lot for planning the whole team's work\.\n/);
+  assert.equal((json.get("transcripts/alice/t1/words.json") as { words: Word[] }).words[2]!.text, "Airtable");
+});
+
+test("worker: without a post, or with a missing or mismatched script, it proofreads the old way", async () => {
+  const cases: [Partial<Track>, unknown][] = [
+    [{}, { contentId: "c-1", script: "Honestly, we love Airtable a lot for planning." }], // not linked: a leftover script is ignored
+    [{ post: { contentId: "c-1", title: "T", url: null } }, undefined], // the script object is gone
+    [{ post: { contentId: "c-2", title: "T", url: null } }, { contentId: "c-1", script: "Honestly, we love Airtable a lot for planning." }],
+  ];
+  for (const [track, stored] of cases) {
+    const { deps, job, json, requests } = workerWorld(track);
+    if (stored) json.set("transcripts/alice/t1/script.json", stored);
+    const getJson = deps.storage.getJson;
+    deps.storage.getJson = async (key) => { if (!json.has(key)) throw new Error("NoSuchKey"); return getJson(key); };
+    assert.equal(await runProofread(deps, job, quiet), "DONE");
+    assert.deepEqual(requests.map((r) => r.instructions), [GLOSSARY_INSTRUCTIONS, CORRECTION_INSTRUCTIONS]);
+  }
 });
 
 test("captions use the proofread words", async () => {

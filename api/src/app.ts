@@ -1,9 +1,11 @@
 // Track API: upload a recording, start enhancement, poll for the result, save transcript edits, export.
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
+import { BookedError, type Booked } from "./booked.js";
 import { cutsDigest, type Cut } from "./edits.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
+import { markdownToScript } from "./script.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat };
@@ -46,7 +48,11 @@ export interface Track {
   proofreadCorrections?: number;
   /** Bumped every time words.json is rewritten, so the web app knows to fetch it again. Missing means 0. */
   transcriptRevision?: number;
+  /** The Booked blog post this recording narrates. Its spoken text is in script.json, which proofreading reads. */
+  post?: LinkedPost;
 }
+
+export interface LinkedPost { contentId: string; title: string; url: string | null }
 
 export type ExportSource = "enhanced" | "raw";
 export type ExportStatus = "RUNNING" | "READY" | "FAILED";
@@ -85,7 +91,10 @@ export const MAX_CUTS = 5000;
 export interface Deps {
   tracks: {
     put(track: Track): Promise<void>;
-    /** Writes only the given fields, so concurrent requests changing different fields do not overwrite each other. */
+    /**
+     * Writes only the given fields, so concurrent requests changing different fields do not overwrite each other.
+     * A field given as undefined is removed.
+     */
     patch(track: Track, fields: Partial<Track>): Promise<Track>;
     get(userId: string, trackId: string): Promise<Track | undefined>;
     list(userId: string): Promise<Track[]>;
@@ -119,6 +128,8 @@ export interface Deps {
     /** Tells the shared badge chest that the user did something. `id` makes a repeat of the same occurrence count once. */
     track(userId: string, action: ActivityAction, id: string): Promise<void>;
   };
+  /** The Booked API, or undefined when the stack has no BookedApiUrl (linking blog posts is off). */
+  booked?: Booked;
   newId(): string;
   now(): string;
 }
@@ -143,6 +154,8 @@ export interface HttpEvent {
   body?: string;
   isBase64Encoded?: boolean;
   pathParameters?: Record<string, string | undefined>;
+  /** Lowercased names, as API Gateway's HTTP APIs pass them. */
+  headers?: Record<string, string | undefined>;
   requestContext: { authorizer?: { jwt?: { claims?: Record<string, unknown> } } };
 }
 export interface HttpResult { statusCode: number; headers: Record<string, string>; body: string }
@@ -203,6 +216,8 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
 }
 
 export const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
+/** The linked post's spoken text, `{ contentId, script }`, kept with the transcript so the proofreading worker can read it. */
+export const scriptKey = (track: Track) => transcriptKey(track, "script.json");
 
 const nextRevision = (track: Track) => ({ transcriptRevision: (track.transcriptRevision ?? 0) + 1 });
 
@@ -285,6 +300,7 @@ async function view(deps: Deps, track: Track) {
     proofreadStatus: track.proofreadStatus ?? "NONE",
     corrections: proofreadCorrections ?? 0,
     transcriptRevision: track.transcriptRevision ?? 0,
+    bookedEnabled: !!deps.booked,
     transcriptUrl: track.transcriptStatus === "READY"
       ? await deps.storage.presignInline(transcriptKey(track, "words.json"), "application/json") : undefined,
     rawUrl: track.status === "UPLOADING" ? undefined : await deps.storage.presignDownload(rawKey, track.filename, track.contentType),
@@ -292,6 +308,19 @@ async function view(deps: Deps, track: Track) {
       ? await deps.storage.presignDownload(enhancedKey, enhancedName(track.filename), "audio/flac") : undefined,
   };
 }
+
+/** What the web app can tell the user when Booked fails. Booked's 401 must not become ours: the web app signs out on that. */
+function bookedError(cause: unknown): HttpResult {
+  if (!(cause instanceof BookedError)) throw cause;
+  console.error(cause);
+  if (cause.kind === "unauthorized") {
+    return json(403, { code: "BOOKED_UNAUTHORIZED", message: "Booked doesn't accept this app's sign-in yet. Booked needs this app's client id in its trusted clients." });
+  }
+  if (cause.kind === "not_found") return error(404, "That post was not found in Booked.");
+  return json(502, { code: "BOOKED_UNAVAILABLE", message: "Booked could not be reached. Try again in a moment." });
+}
+
+const BOOKED_OFF = "Linking blog posts is not set up (no Booked API URL).";
 
 export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> {
   const userId = event.requestContext.authorizer?.jwt?.claims?.sub;
@@ -421,6 +450,39 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!result.reverted) return json(200, { track: await view(deps, track) }); // already reverted
       await deps.storage.putJson(key, { words: result.words });
       const updated = await deps.tracks.patch(track, { proofreadCorrections: countCorrections(result.words), ...nextRevision(track) });
+      return json(200, { track: await view(deps, updated) });
+    }
+    case "GET /posts": {
+      if (!deps.booked) return error(404, BOOKED_OFF);
+      try {
+        return json(200, { posts: await deps.booked.listPosts(event.headers?.authorization ?? "") });
+      } catch (cause) {
+        return bookedError(cause);
+      }
+    }
+    case "PUT /tracks/{trackId}/post": {
+      if (!deps.booked) return error(404, BOOKED_OFF);
+      const track = await deps.tracks.get(userId, trackId);
+      if (!track) return error(404, "Track not found.");
+      const contentId = parseBody(event)?.contentId;
+      if (typeof contentId !== "string" || !contentId || contentId.length > 200) return error(400, "contentId is required.");
+      let post;
+      try {
+        post = await deps.booked.getPost(event.headers?.authorization ?? "", contentId);
+      } catch (cause) {
+        return bookedError(cause);
+      }
+      const script = markdownToScript(post.markdown);
+      if (!script) return error(422, "That post has no text to compare the recording with.");
+      // The script first, so a track that names a post always has its text. Proofreading is not rerun: the user chooses.
+      await deps.storage.putJson(scriptKey(track), { contentId: post.contentId, script });
+      const updated = await deps.tracks.patch(track, { post: { contentId: post.contentId, title: post.title, url: post.url } });
+      return json(200, { track: await view(deps, updated) });
+    }
+    case "DELETE /tracks/{trackId}/post": {
+      const track = await deps.tracks.get(userId, trackId);
+      if (!track) return error(404, "Track not found.");
+      const updated = track.post ? await deps.tracks.patch(track, { post: undefined }) : track;
       return json(200, { track: await view(deps, updated) });
     }
     default:

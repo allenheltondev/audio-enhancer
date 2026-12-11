@@ -51,16 +51,23 @@ describe("remapHistory", () => {
 describe("mock proofreading", () => {
   const sample = sampleTranscript.words as Word[];
   const transcribed = withTranscribeMistakes(sample);
-  const proofread = mockProofread(transcribed);
-  it("seeds mistakes, including a word split in two", () => {
-    expect(transcribed.length).toBe(sample.length + 1);
+  const proofread = mockProofread(transcribed, { withScript: true });
+  it("seeds mistakes, including words split in two", () => {
+    expect(transcribed.length).toBe(sample.length + 2);
     expect(transcribed.map((x) => x.text).join(" ")).toContain("quite room, a study distance from the micro phone,");
+    expect(transcribed.map((x) => x.text).join(" ")).toContain("The trek is not expensive gere.");
   });
-  it("corrects them back to the sample with originals and the merged word's span", () => {
+  it("with the linked post's text, corrects them back to the sample with originals and the merged words' spans", () => {
     expect(proofread.map((x) => x.text)).toEqual(sample.map((x) => x.text));
     expect(proofread.map((x) => [x.start, x.end])).toEqual(sample.map((x) => [x.start, x.end]));
-    expect(proofread.filter((x) => x.original).map((x) => x.original)).toEqual(["gere.", "quite", "study", "micro phone,"]);
+    expect(proofread.filter((x) => x.original).map((x) => x.original)).toEqual(["trek", "gere.", "quite", "study", "micro phone,", "soft ware."]);
     const deleted = deletedFromCuts(transcribed, [{ start: 23.728, end: 24.468 }]);
     expect([...remapDeleted(transcribed, proofread, deleted)].map((i) => proofread[i]!.text)).toEqual(["microphone,"]);
+  });
+  it("without it, leaves the mistakes only the post can settle", () => {
+    const alone = mockProofread(transcribed);
+    expect(alone.filter((x) => x.original).map((x) => x.original)).toEqual(["gere.", "quite", "study", "micro phone,"]);
+    expect(alone.map((x) => x.text).join(" ")).toContain("The trek is not expensive gear.");
+    expect(alone.map((x) => x.text).join(" ")).toContain("help from soft ware.");
   });
 });

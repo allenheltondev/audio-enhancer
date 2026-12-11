@@ -10,11 +10,12 @@ import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
 import { useEdits } from "../transcript/useEdits";
 import { ExportPanel } from "./ExportPanel";
+import { PostLink } from "./PostLink";
 import { BackIcon, CheckIcon, PenIcon, SparkleIcon, TextIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
-  const { track, loadError, reload, run, pending, actionError, revertCorrections } = useTrack(api, trackId);
+  const { track, loadError, reload, run, pending, actionError, revertCorrections, setPost } = useTrack(api, trackId);
   const revertCorrection = useCallback((index: number) => revertCorrections([index]), [revertCorrections]);
   const transcript = useTranscript(api, track, reload);
   const words = transcript.transcript?.words;
@@ -72,6 +73,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 <TranscribeCard track={track} pending={!!pending.transcribe} error={actionError.transcribe} run={run}
                   proofreadPending={!!(pending.proofread || pending.revertProofread)} proofreadError={actionError.proofread ?? actionError.revertProofread} />
               </div>
+
+              <PostLink api={api} track={track} setPost={setPost} proofread={() => void run("proofread")} proofreadPending={!!pending.proofread} />
 
               {track.rawUrl && (
                 <ExportPanel track={track} cuts={edits.cuts} saveState={edits.saveState}

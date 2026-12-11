@@ -9,6 +9,7 @@ import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { putActivity } from "./activity.js";
 import { handle, type Deps, type HttpEvent, type HttpResult, type Track } from "./app.js";
+import { createBookedClient } from "./booked.js";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -20,6 +21,8 @@ const BUCKET = required("MEDIA_BUCKET");
 const ENDPOINT = required("ENHANCEMENT_ENDPOINT");
 const EXPORT_FUNCTION = required("EXPORT_FUNCTION");
 const PROOFREAD_FUNCTION = required("PROOFREAD_FUNCTION");
+/** Empty turns linking blog posts off. */
+const BOOKED_API_URL = process.env.BOOKED_API_URL ?? "";
 const MAX_UPLOAD_BYTES = 1024 ** 3; // SageMaker async inference accepts payloads up to 1 GB
 const URL_SECONDS = 900;
 
@@ -39,11 +42,17 @@ const deps: Deps = {
   tracks: {
     async put(track) { await db.send(new PutCommand({ TableName: TABLE, Item: track })); },
     async patch(track, fields) {
-      const names = Object.keys(fields).filter((name) => fields[name as keyof Track] !== undefined);
+      const names = Object.keys(fields) as (keyof Track)[];
+      const set = names.filter((name) => fields[name] !== undefined);
+      const remove = names.filter((name) => fields[name] === undefined);
+      const clauses = [
+        set.length ? `SET ${set.map((_, index) => `#s${index} = :v${index}`).join(", ")}` : "",
+        remove.length ? `REMOVE ${remove.map((_, index) => `#r${index}`).join(", ")}` : "",
+      ];
       await db.send(new UpdateCommand({ TableName: TABLE, Key: { userId: track.userId, trackId: track.trackId },
-        UpdateExpression: `SET ${names.map((_, index) => `#f${index} = :v${index}`).join(", ")}`,
-        ExpressionAttributeNames: Object.fromEntries(names.map((name, index) => [`#f${index}`, name])),
-        ExpressionAttributeValues: Object.fromEntries(names.map((name, index) => [`:v${index}`, fields[name as keyof Track]])),
+        UpdateExpression: clauses.filter(Boolean).join(" "),
+        ExpressionAttributeNames: Object.fromEntries([...set.map((name, index) => [`#s${index}`, name]), ...remove.map((name, index) => [`#r${index}`, name])]),
+        ...(set.length ? { ExpressionAttributeValues: Object.fromEntries(set.map((name, index) => [`:v${index}`, fields[name]])) } : {}),
         ConditionExpression: "attribute_exists(trackId)" }));
       return { ...track, ...fields };
     },
@@ -115,6 +124,7 @@ const deps: Deps = {
     },
   },
   activity: { track: putActivity },
+  booked: BOOKED_API_URL ? createBookedClient(BOOKED_API_URL) : undefined,
   newId: randomUUID,
   now: () => new Date().toISOString(),
 };

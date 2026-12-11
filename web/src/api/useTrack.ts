@@ -59,7 +59,12 @@ export function useTrack(api: ApiClient, trackId: string) {
     setTrack(await api.revertCorrections(trackId, indices));
   }, [api, trackId]);
 
-  return { track, loadError, reload, run, pending, actionError, revertCorrections };
+  /** Links (or with no id, unlinks) the blog post. Rejects on failure so the caller can show it by the control. */
+  const setPost = useCallback(async (contentId: string | undefined) => {
+    setTrack(await (contentId ? api.linkPost(trackId, contentId) : api.unlinkPost(trackId)));
+  }, [api, trackId]);
+
+  return { track, loadError, reload, run, pending, actionError, revertCorrections, setPost };
 }
 
 /**

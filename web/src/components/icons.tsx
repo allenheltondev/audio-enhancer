@@ -50,3 +50,9 @@ export const DownloadIcon = ({ size = 16 }: Props) => (
 export const PenIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></svg>
 );
+export const LinkIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" /></svg>
+);
+export const CloseIcon = ({ size = 18 }: Props) => (
+  <svg {...svg(size)}><path d="M6 6l12 12M18 6 6 18" /></svg>
+);

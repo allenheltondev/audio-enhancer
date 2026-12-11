@@ -6,3 +6,4 @@ __pycache__/
 .aws-sam/
 node_modules/
 .kiro/
+.claude/worktrees/

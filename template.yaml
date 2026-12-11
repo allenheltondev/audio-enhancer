@@ -110,10 +110,11 @@ Resources:
       CorsConfiguration:
         # The web origin (custom domain when deployed, else the CloudFront hostname) plus local dev. The
         # distribution never references the API or this bucket, so there is no circular dependency.
-        AllowOrigins: !If
-          - DeployCustomDomain
-          - [!Sub 'https://audio.${BaseCustomDomain}', 'http://localhost:5173']
-          - [!Sub 'https://${WebDistribution.DomainName}', 'http://localhost:5173']
+        # AllowOrigins must be a plain list: when the whole value is an intrinsic, SAM writes a malformed CORS block
+        # that API Gateway silently ignores (no CORS headers at all). Intrinsics inside the list are fine.
+        AllowOrigins:
+          - !If [DeployCustomDomain, !Sub 'https://audio.${BaseCustomDomain}', !Sub 'https://${WebDistribution.DomainName}']
+          - http://localhost:5173
         AllowMethods: [GET, POST, PUT, DELETE]
         AllowHeaders: [authorization, content-type]
       Auth:

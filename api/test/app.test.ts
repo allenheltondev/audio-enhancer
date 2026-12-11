@@ -171,3 +171,59 @@ test("another user cannot transcribe a track", async () => {
   assert.equal((await call("bob", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 404);
   assert.equal(transcribed.length, 0);
 });
+
+test("edits: a saved cut list comes back on the track", async () => {
+  const { call } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.cuts, []);
+
+  const cuts = [{ start: 1.5, end: 2.25 }, { start: 2.25, end: 3 }, { start: 12.4, end: 14.95 }];
+  const saved = await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.track.cuts, cuts);
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.cuts, cuts);
+
+  assert.equal((await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [] } })).status, 200);
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.cuts, []);
+});
+
+test("edits: invalid cut lists are rejected with a reason and change nothing", async () => {
+  const { call } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  const kept = [{ start: 1, end: 2 }];
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: kept } });
+  const bad: [string, unknown][] = [
+    ["no body", undefined],
+    ["not an object", [1, 2]],
+    ["missing cuts", {}],
+    ["cuts not an array", { cuts: { start: 1, end: 2 } }],
+    ["too many", { cuts: Array.from({ length: 5001 }, (_, i) => ({ start: i, end: i + 0.5 })) }],
+    ["item not an object", { cuts: [3] }],
+    ["string times", { cuts: [{ start: "1", end: "2" }] }],
+    ["missing end", { cuts: [{ start: 1 }] }],
+    ["non-finite (null after JSON)", { cuts: [{ start: 1, end: Infinity }] }],
+    ["negative start", { cuts: [{ start: -0.5, end: 1 }] }],
+    ["empty range", { cuts: [{ start: 2, end: 2 }] }],
+    ["reversed range", { cuts: [{ start: 3, end: 2 }] }],
+    ["unsorted", { cuts: [{ start: 5, end: 6 }, { start: 1, end: 2 }] }],
+    ["overlapping", { cuts: [{ start: 1, end: 3 }, { start: 2.5, end: 4 }] }],
+  ];
+  for (const [name, body] of bad) {
+    const result = await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body });
+    assert.equal(result.status, 400, name);
+    assert.equal(typeof result.body.message, "string", name);
+  }
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.cuts, kept);
+  const big = Array.from({ length: 5000 }, (_, i) => ({ start: i, end: i + 0.5 }));
+  assert.equal((await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: big } })).status, 200, "5000 is allowed");
+});
+
+test("edits: another user cannot read or save a track's cuts", async () => {
+  const { call } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 1, end: 2 }] } });
+  assert.equal((await call("bob", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [] } })).status, 404);
+  assert.equal((await call("bob", "GET /tracks/{trackId}", { trackId: "track-1" })).status, 404);
+  assert.equal((await call(undefined, "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [] } })).status, 401);
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.cuts, [{ start: 1, end: 2 }]);
+});

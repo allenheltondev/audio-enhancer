@@ -11,7 +11,7 @@ echo and regenerate a fuller voice. The enhancement model is
 | `template.yaml` | Bucket, tracks table and the API (SAM). |
 | `enhancement/endpoint.yaml` | SageMaker async GPU endpoint that scales to zero when idle. |
 
-`web/` is a web app with a transcript-synced player; editing and export are not built yet.
+`web/` is a web app with a transcript-synced player and transcript editing; export is not built yet.
 
 ## 1. Hear it on your own recordings first
 
@@ -50,7 +50,8 @@ Every request needs `Authorization: <Cognito access token>`.
 | `POST /tracks` with `{"filename", "contentType"}` | A track plus `upload.url` and `upload.fields` for a browser form POST to S3 (file field last, 1 GB limit) |
 | `POST /tracks/{trackId}/enhance` | Starts enhancement once the upload is in S3 |
 | `POST /tracks/{trackId}/transcribe` | Starts an Amazon Transcribe job (en-US, 2 speakers) on the upload; 202, or 409 before the upload exists |
-| `GET /tracks/{trackId}` | Status (`UPLOADING`, `ENHANCING`, `ENHANCED`, `FAILED`), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`) and download links |
+| `GET /tracks/{trackId}` | Status (`UPLOADING`, `ENHANCING`, `ENHANCED`, `FAILED`), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts` and download links |
+| `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}]}` | Saves the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000); returns the track |
 | `GET /tracks` | Your tracks |
 
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
@@ -60,10 +61,15 @@ Poll the same way for `transcriptStatus`; when it is `READY`, `transcriptUrl` is
 `{"words": [{"text", "start", "end", "confidence", "speaker"?}]}` with times in seconds.
 Media objects expire after 90 days.
 
+`cuts` (`[]` when none) is what the transcript editor removed: ranges of the original audio, in
+seconds, sorted and non-overlapping. It is the only edit state stored; the web app derives which
+words are deleted from it.
+
 ## Run the web app
 
 `web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript
-following along. Try it without AWS first, against an in-browser fake API with sample audio:
+following along. Delete words in the transcript (select them, then Delete) to cut them from playback;
+deleted words stay visible struck through and can be restored, and edits save automatically. Try it without AWS first, against an in-browser fake API with sample audio:
 
 ```powershell
 cd web; npm install

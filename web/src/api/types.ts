@@ -18,6 +18,14 @@ export interface Track extends TrackSummary {
   enhancedUrl?: string;
   transcriptStatus: TranscriptStatus;
   transcriptUrl?: string;
+  /** Ranges of the original audio removed by editing the transcript. Empty when unedited. */
+  cuts: Cut[];
+}
+
+/** A removed range of the original audio, in seconds. Cut lists are sorted and non-overlapping. */
+export interface Cut {
+  start: number;
+  end: number;
 }
 
 /** One recognised word. Times are in seconds; punctuation is attached to the text. */
@@ -41,6 +49,8 @@ export interface ApiClient {
   enhance(trackId: string): Promise<Track>;
   transcribe(trackId: string): Promise<Track>;
   getTranscript(track: Track): Promise<Transcript>;
+  /** Replaces the track's cut list. */
+  saveCuts(trackId: string, cuts: Cut[]): Promise<Track>;
 }
 
 export class ApiError extends Error {

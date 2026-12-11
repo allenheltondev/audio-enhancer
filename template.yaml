@@ -55,7 +55,7 @@ Resources:
     Properties:
       CorsConfiguration:
         AllowOrigins: !Ref AllowedOrigins
-        AllowMethods: [GET, POST]
+        AllowMethods: [GET, POST, PUT]
         AllowHeaders: [authorization, content-type]
       Auth:
         DefaultAuthorizer: Cognito
@@ -97,6 +97,7 @@ Resources:
         GetTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}' } }
         TranscribeTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/transcribe' } }
         EnhanceTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/enhance' } }
+        SaveEdits: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/tracks/{trackId}/edits' } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:

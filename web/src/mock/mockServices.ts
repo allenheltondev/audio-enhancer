@@ -1,7 +1,7 @@
 // An in-browser stand-in for the API and Cognito, for `npm run dev:mock`. State lives in memory
-// and resets on reload. Enhancement and transcription finish after a short simulated delay;
+// and resets on reload, except saved transcript edits, which are kept in sessionStorage. Enhancement and transcription finish after a short simulated delay;
 // a file whose name contains "fail" fails both, to show the error states.
-import type { ApiClient, Track, Transcript } from "../api/types";
+import type { ApiClient, Cut, Track, Transcript } from "../api/types";
 import { ApiError, contentTypeOf } from "../api/types";
 import type { Auth, User } from "../auth/types";
 import enhancedUrl from "./sample-enhanced.mp3";
@@ -11,6 +11,9 @@ import sampleTranscript from "./sample-transcript.json";
 const ENHANCE_MS = 9000;
 const TRANSCRIBE_MS = 6000;
 const TRANSCRIPT_URL = "mock://sample-transcript";
+const cutsKey = (trackId: string) => `mock.cuts.${trackId}`;
+/** Set this sessionStorage key to make saving edits fail, to see the error state. */
+const FAIL_SAVES_KEY = "mock.failSaves";
 
 interface MockTrack extends Track {
   /** When a simulated job finishes (epoch ms). */
@@ -24,7 +27,7 @@ const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString(
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function seed(): MockTrack[] {
-  const base = { contentType: "audio/wav", rawUrl: originalUrl };
+  const base = { contentType: "audio/wav", rawUrl: originalUrl, cuts: [] };
   return [
     { ...base, trackId: "t-episode-12", filename: "Episode 12 - Studio at home.wav", status: "ENHANCED", createdAt: minutesAgo(48),
       enhancedUrl, transcriptStatus: "READY", transcriptUrl: TRANSCRIPT_URL },
@@ -39,6 +42,7 @@ function seed(): MockTrack[] {
 
 export function createMockApi(): ApiClient {
   const tracks = seed();
+  for (const track of tracks) track.cuts = JSON.parse(sessionStorage.getItem(cutsKey(track.trackId)) ?? "[]") as Cut[];
   let nextId = 1;
 
   function find(trackId: string): MockTrack {
@@ -64,7 +68,7 @@ export function createMockApi(): ApiClient {
 
   const view = (track: MockTrack): Track => {
     const { enhanceDoneAt: _e, transcribeDoneAt: _t, uploadedUrl: _u, ...shown } = track;
-    return { ...shown };
+    return { ...shown, cuts: [...shown.cuts] };
   };
 
   return {
@@ -81,7 +85,7 @@ export function createMockApi(): ApiClient {
       await wait(200);
       const track: MockTrack = {
         trackId: `t-upload-${nextId++}`, filename: file.name, contentType: contentTypeOf(file) ?? file.type,
-        status: "UPLOADING", createdAt: new Date().toISOString(), transcriptStatus: "NONE",
+        status: "UPLOADING", createdAt: new Date().toISOString(), transcriptStatus: "NONE", cuts: [],
       };
       tracks.push(track);
       // Pretend to upload at a rate that makes progress visible for small files too.
@@ -115,6 +119,14 @@ export function createMockApi(): ApiClient {
       if (track.transcriptUrl !== TRANSCRIPT_URL) throw new ApiError(404, "The transcript is not ready.");
       // Uploaded files get the sample's transcript too: there is no recognizer in mock mode.
       return structuredClone(sampleTranscript) as Transcript;
+    },
+    async saveCuts(trackId, cuts) {
+      await wait(300);
+      if (sessionStorage.getItem(FAIL_SAVES_KEY)) throw new ApiError(500, "Internal error.");
+      const track = find(trackId);
+      track.cuts = cuts.map(({ start, end }) => ({ start, end }));
+      sessionStorage.setItem(cutsKey(trackId), JSON.stringify(track.cuts));
+      return view(track);
     },
   };
 }

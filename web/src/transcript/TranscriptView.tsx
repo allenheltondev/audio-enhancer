@@ -1,11 +1,15 @@
-// Renders words as flowing paragraphs, highlights the active word and reports word clicks.
+// Renders words as flowing paragraphs, highlights the active word, reports word clicks and lets
+// the user select words to delete or restore.
 //
 // Every word is a <span data-i={index}>, where index is its position in the transcript's word
-// array; clicks are handled once on the container. Selection and deletion can hang off the same
-// data-i attribute. Paragraphs are memoized and only receive the active index when it falls
-// inside them, so playback re-renders one or two paragraphs per word, not the whole transcript.
+// array; clicks are handled once on the container. Selection uses the browser's own text selection
+// (drag, shift-click, double-click, shift+arrows), snapped to whole words when the gesture ends and
+// mapped to word indices through data-i. Paragraphs are memoized and only receive the active index
+// when it falls inside them, so playback re-renders one or two paragraphs per word, not the whole
+// transcript.
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Word } from "../api/types";
+import { RestoreIcon, ScissorsIcon } from "../components/icons";
 import { formatTime, groupParagraphs, isLowConfidence, speakerLabels, type Paragraph } from "./timeline";
 
 interface Props {
@@ -14,33 +18,94 @@ interface Props {
   activeIndex: number;
   /** Whether playback is running; the view only auto-scrolls while it is. */
   playing: boolean;
+  /** Indices of deleted words: shown struck through, and clicking one offers to restore it. */
+  deleted: ReadonlySet<number>;
   onWordClick(index: number): void;
+  /** Delete or restore words first..last (inclusive). */
+  onEdit(action: "delete" | "restore", first: number, last: number): void;
 }
 
 /** Keys that scroll the page; pressing one counts as the user taking over scrolling. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 
-export function TranscriptView({ words, activeIndex, playing, onWordClick }: Props) {
+export function TranscriptView({ words, activeIndex, playing, deleted, onWordClick, onEdit }: Props) {
   const paragraphs = useMemo(() => groupParagraphs(words), [words]);
   const labels = useMemo(() => speakerLabels(words), [words]);
   const container = useRef<HTMLDivElement>(null);
   const { detached, follow, resume } = useFollowScroll(container, activeIndex, playing);
+  const selection = useWordSelection(container);
 
   function handleClick(event: React.MouseEvent) {
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-i]");
-    if (!target) return;
+    if (!target || !getSelection()?.isCollapsed) return; // a drag or shift-click selected words instead
+    const i = Number(target.dataset.i);
+    if (target.classList.contains("w") && deleted.has(i)) {
+      // A deleted word doesn't play, so clicking it selects its run to offer Restore.
+      let first = i;
+      let last = i;
+      while (deleted.has(first - 1)) first--;
+      while (deleted.has(last + 1)) last++;
+      selectWords(container.current!, first, last);
+      return;
+    }
     resume();
-    onWordClick(Number(target.dataset.i));
+    onWordClick(i);
+  }
+
+  const edit = (action: "delete" | "restore") => {
+    if (!selection.range) return;
+    onEdit(action, selection.range.first, selection.range.last);
+    getSelection()?.removeAllRanges();
+  };
+
+  // Delete or Backspace removes the selected words. Escape clears the selection.
+  const editRef = useRef(edit);
+  editRef.current = edit;
+  const hasSelection = !!selection.range;
+  useEffect(() => {
+    if (!hasSelection) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); editRef.current("delete"); }
+      else if (e.key === "Escape") getSelection()?.removeAllRanges();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hasSelection]);
+
+  let kept = 0;
+  let removed = 0;
+  if (selection.range) {
+    for (let i = selection.range.first; i <= selection.range.last; i++) {
+      if (deleted.has(i)) removed++;
+      else kept++;
+    }
   }
 
   return (
-    <div className="transcript" ref={container} onClick={handleClick}>
+    <div className="transcript" ref={container} onClick={handleClick} onPointerDown={selection.onPointerDown}>
       {paragraphs.map((p, n) => (
-        <ParagraphView key={p.first} paragraph={p} words={words}
+        <ParagraphView key={p.first} paragraph={p} words={words} deleted={deleted}
           label={p.speaker && p.speaker !== paragraphs[n - 1]?.speaker ? labels.get(p.speaker) : undefined}
           speakerIndex={p.speaker ? [...labels.keys()].indexOf(p.speaker) : -1}
           activeIndex={activeIndex >= p.first && activeIndex < p.end ? activeIndex : -1} />
       ))}
+      {selection.range && selection.position && (
+        <div className="selection-tools" role="toolbar" aria-label="Selected words"
+          style={{ top: selection.position.top, left: selection.position.left }}
+          onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onClick={(e) => e.stopPropagation()}>
+          {kept > 0 && (
+            <button onClick={() => edit("delete")} title="Delete or Backspace">
+              <ScissorsIcon size={14} /> Delete{kept > 1 ? ` ${kept} words` : ""}
+            </button>
+          )}
+          {removed > 0 && (
+            <button onClick={() => edit("restore")}>
+              <RestoreIcon size={14} /> Restore
+            </button>
+          )}
+        </div>
+      )}
       {detached && playing && (
         <button className="follow-button" onClick={(e) => { e.stopPropagation(); follow(); }}>
           Follow playback
@@ -50,15 +115,17 @@ export function TranscriptView({ words, activeIndex, playing, onWordClick }: Pro
   );
 }
 
-const ParagraphView = memo(function ParagraphView({ paragraph, words, label, speakerIndex, activeIndex }: {
-  paragraph: Paragraph; words: readonly Word[]; label?: string; speakerIndex: number; activeIndex: number;
+const ParagraphView = memo(function ParagraphView({ paragraph, words, deleted, label, speakerIndex, activeIndex }: {
+  paragraph: Paragraph; words: readonly Word[]; deleted: ReadonlySet<number>; label?: string; speakerIndex: number; activeIndex: number;
 }) {
   const spans = [];
   for (let i = paragraph.first; i < paragraph.end; i++) {
     const word = words[i]!;
-    const className = `w${i === activeIndex ? " active" : ""}${isLowConfidence(word) ? " unsure" : ""}`;
+    const cut = deleted.has(i);
+    const className = `w${i === activeIndex && !cut ? " active" : ""}${isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}`;
+    const title = cut ? "Deleted. Click to restore." : isLowConfidence(word) ? "Low confidence" : undefined;
     spans.push(
-      <span key={i} data-i={i} className={className} title={isLowConfidence(word) ? "Low confidence" : undefined}>{word.text}</span>,
+      <span key={i} data-i={i} className={className} title={title}>{word.text}</span>,
       " ",
     );
   }
@@ -72,6 +139,114 @@ const ParagraphView = memo(function ParagraphView({ paragraph, words, label, spe
     </section>
   );
 });
+
+interface WordRange { first: number; last: number }
+
+/**
+ * Follows the browser's text selection inside the transcript as a range of word indices. While
+ * the pointer is down nothing is reported as positioned (no toolbar mid-drag); when the gesture
+ * ends the selection is snapped to whole words.
+ */
+function useWordSelection(container: React.RefObject<HTMLElement | null>) {
+  const [range, setRange] = useState<WordRange>();
+  const [position, setPosition] = useState<{ top: number; left: number }>();
+  const dragging = useRef(false);
+
+  useEffect(() => {
+    const update = () => {
+      const root = container.current;
+      const next = root ? selectedWords(root) : undefined;
+      setRange((r) => (r?.first === next?.first && r?.last === next?.last ? r : next));
+      setPosition(root && next && !dragging.current ? toolbarPosition(root, next.first) : undefined);
+    };
+    const finish = () => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      const root = container.current;
+      const words = root && selectedWords(root);
+      if (words) selectWords(root, words.first, words.last);
+      update();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== "Shift") return;
+      dragging.current = true; // shift+arrows extend by character; snap once Shift is released
+      finish();
+    };
+    document.addEventListener("selectionchange", update);
+    document.addEventListener("pointerup", finish);
+    document.addEventListener("pointercancel", finish);
+    document.addEventListener("keyup", onKeyUp);
+    window.addEventListener("resize", update);
+    return () => {
+      document.removeEventListener("selectionchange", update);
+      document.removeEventListener("pointerup", finish);
+      document.removeEventListener("pointercancel", finish);
+      document.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("resize", update);
+    };
+  }, [container]);
+
+  const onPointerDown = (e: React.PointerEvent) => { if (e.button === 0) dragging.current = true; };
+  return { range, position, onPointerDown };
+}
+
+/** The words covered by the current selection, if it lies inside root and covers at least one word. */
+function selectedWords(root: HTMLElement): WordRange | undefined {
+  const selection = getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return undefined;
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return undefined;
+  const spans = root.querySelectorAll<HTMLElement>(".w");
+  const first = boundaryWord(spans, range.startContainer, range.startOffset, "start");
+  const last = boundaryWord(spans, range.endContainer, range.endOffset, "end");
+  return first <= last ? { first, last } : undefined;
+}
+
+/**
+ * The first word at or after a selection's start, or the last word before its end. A boundary at
+ * the very end of a word's text (start) or the very beginning (end) doesn't count that word.
+ */
+function boundaryWord(spans: NodeListOf<HTMLElement>, node: Node, offset: number, side: "start" | "end"): number {
+  const word = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(".w");
+  if (word) {
+    const i = Number(word.dataset.i);
+    const length = node instanceof Text ? node.length : node.childNodes.length;
+    if (side === "start") return offset >= length ? i + 1 : i;
+    return offset === 0 ? i - 1 : i;
+  }
+  // Between words (spaces, paragraph headers): binary search for the nearest word on that side.
+  const point = document.createRange();
+  point.setStart(node, offset);
+  let low = 0;
+  let high = spans.length; // first span that starts at or after the point
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (point.comparePoint(spans[mid]!, 0) < 0) low = mid + 1;
+    else high = mid;
+  }
+  const at = side === "start" ? low : low - 1;
+  return at >= 0 && at < spans.length ? Number(spans[at]!.dataset.i) : side === "start" ? Infinity : -Infinity;
+}
+
+/** Selects words first..last exactly. */
+function selectWords(root: HTMLElement, first: number, last: number) {
+  const from = root.querySelector(`.w[data-i="${first}"]`)?.firstChild;
+  const to = root.querySelector(`.w[data-i="${last}"]`)?.firstChild;
+  const selection = getSelection();
+  if (!from || !(to instanceof Text) || !selection) return;
+  const current = selection.rangeCount ? selection.getRangeAt(0) : undefined;
+  if (current && current.startContainer === from && current.startOffset === 0 && current.endContainer === to && current.endOffset === to.length) return;
+  selection.setBaseAndExtent(from, 0, to, to.length);
+}
+
+/** Where the floating toolbar goes: centred above the first selected word, within the transcript. */
+function toolbarPosition(root: HTMLElement, first: number): { top: number; left: number } | undefined {
+  const rect = root.querySelector(`.w[data-i="${first}"]`)?.getBoundingClientRect();
+  if (!rect) return undefined;
+  const box = root.getBoundingClientRect();
+  const left = Math.min(Math.max(rect.left + rect.width / 2 - box.left, 80), box.width - 80);
+  return { top: rect.top - box.top, left };
+}
 
 /**
  * Keeps the active word in view while playing. If the user scrolls the page themselves, following

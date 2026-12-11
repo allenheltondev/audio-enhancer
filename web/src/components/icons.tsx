@@ -41,3 +41,15 @@ export const BackIcon = ({ size = 16 }: Props) => (
 export const Spinner = ({ size = 16 }: Props) => (
   <svg {...svg(size)} className="spinner"><path d="M12 3a9 9 0 1 0 9 9" /></svg>
 );
+export const UndoIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+);
+export const RedoIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
+);
+export const ScissorsIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12" /></svg>
+);
+export const RestoreIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" /><path d="M3 3v5h5" /></svg>
+);

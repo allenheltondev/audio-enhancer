@@ -1,31 +1,54 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
+import { findFillers } from "../transcript/cuts";
+import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
+import { useEdits } from "../transcript/useEdits";
 import { AlertIcon, BackIcon, CheckIcon, SparkleIcon, Spinner, TextIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
   const { track, loadError, reload, run, pending, actionError } = useTrack(api, trackId);
   const transcript = useTranscript(api, track, reload);
-  const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl }, { onExpired: () => void reload() });
   const words = transcript.transcript?.words;
+  const edits = useEdits(api, trackId, words, track?.cuts);
+  const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl }, { onExpired: () => void reload(), cuts: edits.cuts });
   const activeIndex = useMemo(() => (words ? findWordIndex(words, player.time) : -1), [words, player.time]);
+  const fillers = useMemo(() => (words ? findFillers(words) : []), [words]);
+  const remainingFillers = fillers.filter((i) => !edits.deleted.has(i));
+  const [notice, setNotice] = useState<string>();
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(undefined), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   // Space plays and pauses, unless focus is on something that uses the key itself.
+  // Ctrl/Cmd+Z undoes an edit; Shift+Ctrl/Cmd+Z (or Ctrl+Y) redoes it.
+  const { undo, redo } = edits;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")) return;
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === "z" || (key === "y" && !e.shiftKey))) {
+        e.preventDefault();
+        setNotice(undefined);
+        if (key === "y" || e.shiftKey) redo();
+        else undo();
+        return;
+      }
       if (e.key !== " " || e.repeat) return;
-      if ((e.target as HTMLElement).closest("button, input, textarea, select, a, [contenteditable]")) return;
+      if ((e.target as HTMLElement).closest("button, a")) return;
       e.preventDefault();
       player.toggle();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [player.toggle]);
+  }, [player.toggle, undo, redo]);
 
   return (
     <>
@@ -50,8 +73,25 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 <div className="empty"><AlertIcon /> {transcript.error} <button className="link-button" onClick={transcript.retry}>Retry</button></div>
               ) : words ? (
                 words.length ? (
-                  <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing}
-                    onWordClick={(i) => player.seek(words[i]!.start)} />
+                  <>
+                    <EditBar canUndo={edits.canUndo} canRedo={edits.canRedo}
+                      undo={() => { setNotice(undefined); undo(); }} redo={() => { setNotice(undefined); redo(); }}
+                      fillers={remainingFillers.length} notice={notice}
+                      removeFillers={() => {
+                        if (edits.remove(remainingFillers)) {
+                          setNotice(`Removed ${remainingFillers.length} filler word${remainingFillers.length > 1 ? "s" : ""}.`);
+                        }
+                      }}
+                      saveState={edits.saveState} retrySave={edits.retrySave} />
+                    <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} deleted={edits.deleted}
+                      onWordClick={(i) => player.seek(words[i]!.start)}
+                      onEdit={(action, first, last) => {
+                        setNotice(undefined);
+                        const range = Array.from({ length: last - first + 1 }, (_, k) => first + k);
+                        if (action === "delete") edits.remove(range);
+                        else edits.restore(range);
+                      }} />
+                  </>
                 ) : <div className="empty">No speech was found in this recording.</div>
               ) : <TranscriptSkeleton />
             )}
@@ -60,7 +100,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
         )}
       </main>
       <audio ref={player.audioRef} preload="auto" />
-      <PlayerBar player={player} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
+      <PlayerBar player={player} cuts={edits.cuts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
         enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"} />
     </>
   );
@@ -112,7 +152,7 @@ function TranscribeCard({ track, pending, error, run }: CardProps) {
       {status === "TRANSCRIBING" ? (
         <p className="job-state working" role="status"><Spinner /> <span><strong>Transcribing.</strong> This usually takes a minute or two.</span></p>
       ) : status === "READY" ? (
-        <p className="job-state done"><CheckIcon /> <span>Ready. Click any word to jump to it.</span></p>
+        <p className="job-state done"><CheckIcon /> <span>Ready. Click any word to jump to it; select words and press Delete to cut them.</span></p>
       ) : status === "FAILED" ? (
         <>
           <p className="job-state failed"><AlertIcon /> <span>Transcription failed.</span></p>

@@ -11,7 +11,7 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
     if (!response.ok) throw new ApiError(response.status, data?.message ?? `Request failed (${response.status}).`);
     return data as T;
   }
-  const track = (data: { track: Track }): Track => ({ ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE" });
+  const track = (data: { track: Track }): Track => ({ ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE", cuts: data.track.cuts ?? [] });
 
   return {
     async listTracks() {
@@ -40,6 +40,9 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
       const response = await fetch(t.transcriptUrl);
       if (!response.ok) throw new ApiError(response.status, "Could not load the transcript.");
       return (await response.json()) as Transcript;
+    },
+    async saveCuts(trackId, cuts) {
+      return track(await request("PUT", `/tracks/${encodeURIComponent(trackId)}/edits`, { cuts }));
     },
   };
 }

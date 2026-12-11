@@ -1,4 +1,4 @@
-// Track API: upload a recording, start enhancement, poll for the result.
+// Track API: upload a recording, start enhancement, poll for the result, save transcript edits.
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
 import { normalizeTranscript } from "./transcript.js";
@@ -27,7 +27,15 @@ export interface Track {
   transcriptStatus?: TranscriptStatus;
   /** Name of the latest Transcribe job; names must be unique so each attempt gets its own. */
   transcriptJob?: string;
+  /** Ranges of the original audio (seconds) the user removed by editing the transcript. Missing means none. */
+  cuts?: Cut[];
 }
+
+/** A removed range of the original audio, in seconds. */
+export interface Cut { start: number; end: number }
+
+/** Plenty for hours of audio cut word by word, while keeping the track item well under DynamoDB's 400 KB. */
+export const MAX_CUTS = 5000;
 
 export interface Deps {
   tracks: {
@@ -82,6 +90,24 @@ function parseBody(event: HttpEvent): Record<string, unknown> | undefined {
   }
 }
 
+/** The cut list from a request body, or why it is invalid: sorted, non-overlapping ranges within the audio's timeline. */
+export function parseCuts(value: unknown): Cut[] | string {
+  if (!Array.isArray(value)) return "cuts must be an array.";
+  if (value.length > MAX_CUTS) return `cuts can have at most ${MAX_CUTS} items.`;
+  const cuts: Cut[] = [];
+  for (const [i, item] of value.entries()) {
+    const { start, end } = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+    if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end)) {
+      return `cuts[${i}] needs numeric start and end (seconds).`;
+    }
+    if (start < 0 || end <= start) return `cuts[${i}] must have 0 <= start < end.`;
+    const previous = cuts[cuts.length - 1];
+    if (previous && start < previous.end) return `cuts[${i}] must start at or after the end of the cut before it (sorted, non-overlapping).`;
+    cuts.push({ start, end });
+  }
+  return cuts;
+}
+
 /** Keep the user's file name readable in the S3 key without letting it shape the path. */
 function safeName(filename: string): string {
   return filename.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(-100) || "audio";
@@ -121,6 +147,7 @@ async function view(deps: Deps, track: Track) {
   return {
     ...shown,
     transcriptStatus: track.transcriptStatus ?? "NONE",
+    cuts: track.cuts ?? [],
     transcriptUrl: track.transcriptStatus === "READY"
       ? await deps.storage.presignInline(transcriptKey(track, "words.json"), "application/json") : undefined,
     rawUrl: track.status === "UPLOADING" ? undefined : await deps.storage.presignDownload(rawKey, track.filename, track.contentType),
@@ -180,6 +207,17 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const updated: Track = { ...track, transcriptStatus: "TRANSCRIBING", transcriptJob };
       await deps.tracks.put(updated);
       return json(202, { track: await view(deps, updated) });
+    }
+    case "PUT /tracks/{trackId}/edits": {
+      const track = await deps.tracks.get(userId, trackId);
+      if (!track) return error(404, "Track not found.");
+      const body = parseBody(event);
+      if (!body) return error(400, "The body must be a JSON object with a cuts array.");
+      const cuts = parseCuts(body.cuts);
+      if (typeof cuts === "string") return error(400, cuts);
+      const updated: Track = { ...track, cuts };
+      await deps.tracks.put(updated);
+      return json(200, { track: await view(deps, updated) });
     }
     default:
       return error(404, "Not found.");

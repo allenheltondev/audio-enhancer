@@ -53,11 +53,18 @@ jobs:
         # The endpoint is one ml.g6.xlarge. An account with a quota of 0 cannot create it, so ask for 1 and stop
         # here with a clear message, before a long image build.
         run: |
-          QUOTA=$(aws service-quotas list-service-quotas --service-code sagemaker \
-            --query "Quotas[?QuotaName=='ml.g6.xlarge for endpoint usage'] | [0].[QuotaCode,Value]" --output text)
-          CODE=$(echo "$QUOTA" | cut -f1); VALUE=$(echo "$QUOTA" | cut -f2)
-          echo "ml.g6.xlarge for endpoint usage: quota $VALUE (code $CODE)"
-          if [ -z "$CODE" ] || [ "$CODE" = "None" ]; then
+          # JSON output, because with text output the CLI applies --query to each page of results separately.
+          # A quota that was never changed is only in the list of defaults.
+          NAME="ml.g6.xlarge for endpoint usage"
+          find_quota() {
+            aws service-quotas "$1" --service-code sagemaker --output json \
+              | jq -r --arg name "$NAME" '[.Quotas[] | select(.QuotaName == $name)][0] | select(. != null) | "\(.QuotaCode) \(.Value)"'
+          }
+          QUOTA=$(find_quota list-service-quotas)
+          if [ -z "$QUOTA" ]; then QUOTA=$(find_quota list-aws-default-service-quotas); fi
+          CODE=${QUOTA%% *}; VALUE=${QUOTA##* }
+          echo "$NAME: quota ${VALUE:-unknown} (code ${CODE:-unknown})"
+          if [ -z "$CODE" ]; then
             echo "::warning::Could not read the SageMaker quota; continuing."
           elif [ "$(printf '%.0f' "$VALUE")" -lt 1 ]; then
             PENDING=$(aws service-quotas list-requested-service-quota-change-history-by-quota --service-code sagemaker \

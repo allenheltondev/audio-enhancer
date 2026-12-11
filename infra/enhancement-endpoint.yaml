@@ -1,0 +1,173 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Minimal Resemble Enhance SageMaker Async endpoint (Task 1.4)
+
+Parameters:
+  Environment: { Type: String, Default: sandbox, AllowedPattern: '^[a-z0-9-]+$' }
+  Owner: { Type: String, Default: allen }
+  MediaBucketName: { Type: String }
+  EndpointRoleArn: { Type: String }
+  EndpointRoleName: { Type: String }
+  ArtifactId: { Type: String, AllowedPattern: '^[0-9a-f]{12}$' }
+  ImageUri:
+    Type: String
+    AllowedPattern: '^[0-9]+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/.+@sha256:[0-9a-f]{64}$'
+  ModelDataUrl:
+    Type: String
+    AllowedPattern: '^s3://.+\.tar\.gz$'
+  ModelArtifactSha256:
+    Type: String
+    AllowedPattern: '^[0-9a-f]{64}$'
+  MaxCapacity: { Type: Number, Default: 1, MinValue: 1, MaxValue: 1 }
+
+Resources:
+  SuccessTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub studio-${Environment}-resemble-enhance-success
+      KmsMasterKeyId: alias/aws/sns
+  ErrorTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub studio-${Environment}-resemble-enhance-error
+      KmsMasterKeyId: alias/aws/sns
+
+  EndpointRolePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub studio-${Environment}-resemble-enhance-runtime
+      Roles: [!Ref EndpointRoleName]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+            Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/studio-${Environment}-resemble-enhance
+          - Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Effect: Allow
+            Action: [s3:GetBucketLocation, s3:ListBucket]
+            Resource: !Sub arn:${AWS::Partition}:s3:::${MediaBucketName}
+          - Effect: Allow
+            Action: sns:Publish
+            Resource: [!Ref SuccessTopic, !Ref ErrorTopic]
+
+  Model:
+    Type: AWS::SageMaker::Model
+    DependsOn: EndpointRolePolicy
+    Properties:
+      ModelName: !Sub studio-${Environment}-resemble-enhance-${ArtifactId}
+      ExecutionRoleArn: !Ref EndpointRoleArn
+      PrimaryContainer:
+        Image: !Ref ImageUri
+        ModelDataUrl: !Ref ModelDataUrl
+        Environment:
+          STUDIO_MEDIA_BUCKET: !Ref MediaBucketName
+          MODEL_ARTIFACT_SHA256: !Ref ModelArtifactSha256
+          LOG_LEVEL: INFO
+
+  EndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Properties:
+      EndpointConfigName: !Sub studio-${Environment}-resemble-enhance-${ArtifactId}
+      AsyncInferenceConfig:
+        ClientConfig: { MaxConcurrentInvocationsPerInstance: 1 }
+        OutputConfig:
+          S3OutputPath: !Sub s3://${MediaBucketName}/enhanced/sagemaker-async/outputs/
+          S3FailurePath: !Sub s3://${MediaBucketName}/enhanced/sagemaker-async/failures/
+          NotificationConfig:
+            SuccessTopic: !Ref SuccessTopic
+            ErrorTopic: !Ref ErrorTopic
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !GetAtt Model.ModelName
+          InitialInstanceCount: 1
+          InstanceType: ml.g6.xlarge
+          InitialVariantWeight: 1
+
+  Endpoint:
+    Type: AWS::SageMaker::Endpoint
+    Properties:
+      # Keep the runtime name stable so the retained bootstrap log group matches
+      # SageMaker's exact /aws/sagemaker/Endpoints/<endpoint-name> convention.
+      EndpointName: !Sub studio-${Environment}-resemble-enhance
+      EndpointConfigName: !GetAtt EndpointConfig.EndpointConfigName
+      Tags:
+        - { Key: Application, Value: studio }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Owner, Value: !Ref Owner }
+
+  ScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MaxCapacity: !Ref MaxCapacity
+      MinCapacity: 0
+      ResourceId: !Sub endpoint/${Endpoint.EndpointName}/variant/AllTraffic
+      ScalableDimension: sagemaker:variant:DesiredInstanceCount
+      ServiceNamespace: sagemaker
+
+  BacklogTargetTracking:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub studio-${Environment}-resemble-enhance-backlog
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 1
+        ScaleInCooldown: 300
+        ScaleOutCooldown: 60
+        CustomizedMetricSpecification:
+          Namespace: AWS/SageMaker
+          MetricName: ApproximateBacklogSizePerInstance
+          Statistic: Average
+          Dimensions:
+            - Name: EndpointName
+              Value: !GetAtt Endpoint.EndpointName
+
+  ScaleFromZero:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub studio-${Environment}-resemble-enhance-from-zero
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref ScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 60
+        MetricAggregationType: Average
+        StepAdjustments:
+          - MetricIntervalLowerBound: 0
+            ScalingAdjustment: 1
+
+  BacklogWithoutCapacityAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub studio-${Environment}-resemble-enhance-backlog-from-zero
+      AlarmDescription: Functional scale-from-zero trigger; comprehensive alarms are deferred to Task 9.4.
+      Namespace: AWS/SageMaker
+      MetricName: ApproximateBacklogSize
+      Dimensions:
+        - Name: EndpointName
+          Value: !GetAtt Endpoint.EndpointName
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref ScaleFromZero]
+
+Outputs:
+  EndpointName: { Value: !GetAtt Endpoint.EndpointName }
+  EndpointLogGroupName: { Value: !Sub '/aws/sagemaker/Endpoints/${Endpoint.EndpointName}' }
+  EndpointConfigName: { Value: !GetAtt EndpointConfig.EndpointConfigName }
+  ModelName: { Value: !GetAtt Model.ModelName }
+  ImageUri: { Value: !Ref ImageUri }
+  ModelDataUrl: { Value: !Ref ModelDataUrl }
+  ModelArtifactSha256: { Value: !Ref ModelArtifactSha256 }
+  AsyncOutputPath: { Value: !Sub 's3://${MediaBucketName}/enhanced/sagemaker-async/outputs/' }
+  AsyncFailurePath: { Value: !Sub 's3://${MediaBucketName}/enhanced/sagemaker-async/failures/' }
+  SuccessTopicArn: { Value: !Ref SuccessTopic }
+  ErrorTopicArn: { Value: !Ref ErrorTopic }
+  ScalableResourceId: { Value: !Sub 'endpoint/${Endpoint.EndpointName}/variant/AllTraffic' }
+  GateProfile: { Value: 'core=88200;context=220500;sampleRate=44100' }

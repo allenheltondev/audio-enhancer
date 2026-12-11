@@ -1,0 +1,45 @@
+{
+  "title": "Studio bootstrap outputs v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "BootstrapContractVersion", "SharedCoreContractVersion", "CoreStackName",
+    "ProjectTableName", "ProjectTableArn", "ProjectTableStreamArn",
+    "EventBusName", "EventBusArn", "KmsKeyArn", "UserPoolId", "UserPoolClientId",
+    "MediaBucketName", "MediaBucketArn", "RawKeyNamespace", "EnhancedKeyNamespace",
+    "PreviewsKeyNamespace", "RendersKeyNamespace", "ProjectStoreRoleArn", "ApiRoleArn",
+    "MediaWorkerRoleArn", "ProviderSubmitterRoleArn", "CallbackRoleArn",
+    "EnhancementEndpointRoleArn", "ProjectStoreLogGroupName", "ApiLogGroupName",
+    "MediaWorkerLogGroupName", "ProviderSubmitterLogGroupName", "CallbackLogGroupName",
+    "EnhancementEndpointLogGroupName"
+  ],
+  "properties": {
+    "BootstrapContractVersion": { "const": "studio-bootstrap-v1" },
+    "SharedCoreContractVersion": { "const": "studio-shared-v1" },
+    "CoreStackName": { "type": "string", "minLength": 1 },
+    "ProjectTableName": { "type": "string", "minLength": 3 },
+    "ProjectTableArn": { "$ref": "#/$defs/arn" },
+    "ProjectTableStreamArn": { "$ref": "#/$defs/arn" },
+    "EventBusName": { "type": "string", "minLength": 1 },
+    "EventBusArn": { "$ref": "#/$defs/arn" },
+    "KmsKeyArn": { "$ref": "#/$defs/arn" },
+    "UserPoolId": { "type": "string", "pattern": "^[a-z]{2}-[a-z]+-[0-9]_[A-Za-z0-9]+$" },
+    "UserPoolClientId": { "type": "string", "minLength": 1 },
+    "MediaBucketName": { "type": "string", "pattern": "^studio-media-[a-z0-9-]+-[0-9]{12}-[a-z0-9-]+$" },
+    "MediaBucketArn": { "$ref": "#/$defs/arn" },
+    "RawKeyNamespace": { "const": "raw/owners/{sub}/projects/{projectId}/tracks/{trackId}/assets/{assetId}/" },
+    "EnhancedKeyNamespace": { "const": "enhanced/owners/{sub}/projects/{projectId}/tracks/{trackId}/assets/{assetId}/" },
+    "PreviewsKeyNamespace": { "const": "previews/owners/{sub}/projects/{projectId}/tracks/{trackId}/assets/{assetId}/" },
+    "RendersKeyNamespace": { "const": "renders/owners/{sub}/projects/{projectId}/tracks/{trackId}/exports/{exportId}/" },
+    "ProjectStoreRoleArn": { "$ref": "#/$defs/arn" }, "ApiRoleArn": { "$ref": "#/$defs/arn" },
+    "MediaWorkerRoleArn": { "$ref": "#/$defs/arn" }, "ProviderSubmitterRoleArn": { "$ref": "#/$defs/arn" },
+    "CallbackRoleArn": { "$ref": "#/$defs/arn" }, "EnhancementEndpointRoleArn": { "$ref": "#/$defs/arn" },
+    "ProjectStoreLogGroupName": { "$ref": "#/$defs/log" }, "ApiLogGroupName": { "$ref": "#/$defs/log" },
+    "MediaWorkerLogGroupName": { "$ref": "#/$defs/log" }, "ProviderSubmitterLogGroupName": { "$ref": "#/$defs/log" },
+    "CallbackLogGroupName": { "$ref": "#/$defs/log" }, "EnhancementEndpointLogGroupName": { "$ref": "#/$defs/log" }
+  },
+  "$defs": {
+    "arn": { "type": "string", "pattern": "^arn:aws[a-z-]*:" },
+    "log": { "type": "string", "pattern": "^/" }
+  }
+}

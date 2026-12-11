@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "studio-decoder-artifact/1",
+  "id": "ffmpeg-windows-x64",
+  "version": "ffmpeg-6.1.1+ffprobe-4.0.2",
+  "packages": {
+    "ffmpeg-static": "5.3.0",
+    "ffprobe-static": "3.1.0"
+  },
+  "ffmpegSha256": "04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00",
+  "ffprobeSha256": "4303ec85855340689b1f8aa5d9c1dc06ef3e3090682de3034edc3fca2b0798d5",
+  "artifactSha256": "ab58454fa04353b9f687534647f34d0b4d36fa7d647e724d2fee72ab0ba1a15f"
+}

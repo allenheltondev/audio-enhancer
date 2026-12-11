@@ -1,0 +1,12 @@
+.cache/
+.venv-resemble-gate/
+tools/resemble_enhance_gate/work/
+tools/transcribe_media_smoke/work/
+__pycache__/
+*.pyc
+.aws-sam/
+node_modules/
+target/
+packages/*/dist/
+.kiro/
+evidence/

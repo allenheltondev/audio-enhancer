@@ -1,0 +1,473 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Minimal Studio shared-resource and media bootstrap (Task 1.3)
+
+Parameters:
+  Environment:
+    Type: String
+    Default: sandbox
+    AllowedPattern: '^[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])?$'
+  Owner:
+    Type: String
+    Default: studio-team
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$'
+  CoreStackName:
+    Type: String
+    Default: rsc-core
+    MinLength: 1
+  StudioOrigins:
+    Type: CommaDelimitedList
+    Default: 'http://localhost:5173'
+  ExpectedCoreContractVersion:
+    Type: String
+    Default: studio-shared-v1
+  ContractVersionOutputName: { Type: String, Default: StudioContractVersion }
+  ProjectTableNameOutputName: { Type: String, Default: ProjectTableName }
+  ProjectTableArnOutputName: { Type: String, Default: ProjectTableArn }
+  ProjectTableStreamArnOutputName: { Type: String, Default: ProjectTableStreamArn }
+  EventBusNameOutputName: { Type: String, Default: EventBusName }
+  EventBusArnOutputName: { Type: String, Default: EventBusArn }
+  KmsKeyArnOutputName: { Type: String, Default: KmsKeyArn }
+  UserPoolIdOutputName: { Type: String, Default: UserPoolId }
+  UserPoolClientIdOutputName: { Type: String, Default: UserPoolClientId }
+  LogRetentionInDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90]
+
+Resources:
+  SharedContractVerifierRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: VerifyConfiguredSharedContract
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${CoreStackName}/*
+              - Effect: Allow
+                Action: [dynamodb:DescribeTable, events:DescribeEventBus, kms:DescribeKey, cognito-idp:DescribeUserPool, cognito-idp:DescribeUserPoolClient]
+                Resource: '*'
+              - Effect: Allow
+                Action: sts:GetCallerIdentity
+                Resource: '*'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-shared-contract-verifier:*
+      Tags:
+        - { Key: Application, Value: studio }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Owner, Value: !Ref Owner }
+
+  SharedContractVerifier:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-shared-contract-verifier
+      CodeUri: infra/shared_contract_verifier/
+      Handler: app.handler
+      Runtime: python3.12
+      Timeout: 30
+      MemorySize: 128
+      Role: !GetAtt SharedContractVerifierRole.Arn
+      Tags: { Application: studio, Environment: !Ref Environment, Owner: !Ref Owner }
+
+  SharedContractVerifierLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${SharedContractVerifier}
+      RetentionInDays: !Ref LogRetentionInDays
+      Tags:
+        - { Key: Application, Value: studio }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Owner, Value: !Ref Owner }
+
+  SharedCoreContract:
+    Type: Custom::StudioSharedCoreContract
+    DependsOn: SharedContractVerifierLogGroup
+    Properties:
+      ServiceToken: !GetAtt SharedContractVerifier.Arn
+      CoreStackName: !Ref CoreStackName
+      ExpectedContractVersion: !Ref ExpectedCoreContractVersion
+      ContractVersionOutputName: !Ref ContractVersionOutputName
+      ProjectTableNameOutputName: !Ref ProjectTableNameOutputName
+      ProjectTableArnOutputName: !Ref ProjectTableArnOutputName
+      ProjectTableStreamArnOutputName: !Ref ProjectTableStreamArnOutputName
+      EventBusNameOutputName: !Ref EventBusNameOutputName
+      EventBusArnOutputName: !Ref EventBusArnOutputName
+      KmsKeyArnOutputName: !Ref KmsKeyArnOutputName
+      UserPoolIdOutputName: !Ref UserPoolIdOutputName
+      UserPoolClientIdOutputName: !Ref UserPoolClientIdOutputName
+
+  StudioMediaBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: SharedCoreContract
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub studio-media-${Environment}-${AWS::AccountId}-${AWS::Region}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt SharedCoreContract.KmsKeyArn
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration: { Status: Enabled }
+      NotificationConfiguration: { EventBridgeConfiguration: { EventBridgeEnabled: true } }
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: !Ref StudioOrigins
+            AllowedMethods: [GET, HEAD, POST]
+            AllowedHeaders: ['*']
+            ExposedHeaders: [Accept-Ranges, Content-Length, Content-Range, ETag, x-amz-checksum-sha256, x-amz-version-id]
+            MaxAge: 600
+      Tags:
+        - { Key: Application, Value: studio }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Owner, Value: !Ref Owner }
+
+  StudioMediaBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: SharedCoreContract
+    Properties:
+      Bucket: !Ref StudioMediaBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt StudioMediaBucket.Arn
+              - !Sub ${StudioMediaBucket.Arn}/*
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  ProjectStoreRole:
+    Type: AWS::IAM::Role
+    DependsOn: SharedCoreContract
+    Properties:
+      AssumeRolePolicyDocument: &LambdaTrust
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ProjectStoreAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:BatchGetItem, dynamodb:BatchWriteItem, dynamodb:ConditionCheckItem, dynamodb:DeleteItem, dynamodb:DescribeTable, dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query, dynamodb:TransactGetItems, dynamodb:TransactWriteItems, dynamodb:UpdateItem]
+                Resource:
+                  - !GetAtt SharedCoreContract.ProjectTableArn
+                  - !Sub ${SharedCoreContract.ProjectTableArn}/index/*
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !GetAtt SharedCoreContract.EventBusArn
+      Tags: &RoleTags
+        - { Key: Application, Value: studio }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Owner, Value: !Ref Owner }
+
+  ApiRole:
+    Type: AWS::IAM::Role
+    DependsOn: SharedCoreContract
+    Properties:
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: ApiBootstrapAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query, dynamodb:TransactGetItems, dynamodb:TransactWriteItems, dynamodb:UpdateItem]
+                Resource:
+                  - !GetAtt SharedCoreContract.ProjectTableArn
+                  - !Sub ${SharedCoreContract.ProjectTableArn}/index/*
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:GetObjectAttributes, s3:PutObject, s3:PutObjectTagging]
+                Resource:
+                  - !Sub ${StudioMediaBucket.Arn}/raw/*
+                  - !Sub ${StudioMediaBucket.Arn}/enhanced/*
+                  - !Sub ${StudioMediaBucket.Arn}/previews/*
+                  - !Sub ${StudioMediaBucket.Arn}/renders/*
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:ListBucket]
+                Resource: !GetAtt StudioMediaBucket.Arn
+                Condition:
+                  StringLike: { 's3:prefix': ['raw/*', 'enhanced/*', 'previews/*', 'renders/*'] }
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !GetAtt SharedCoreContract.KmsKeyArn
+      Tags: *RoleTags
+
+  MediaWorkerRole:
+    Type: AWS::IAM::Role
+    DependsOn: SharedCoreContract
+    Properties:
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: MediaWorkerBootstrapAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:GetObjectAttributes, s3:PutObject, s3:PutObjectTagging]
+                Resource:
+                  - !Sub ${StudioMediaBucket.Arn}/raw/*
+                  - !Sub ${StudioMediaBucket.Arn}/enhanced/*
+                  - !Sub ${StudioMediaBucket.Arn}/previews/*
+                  - !Sub ${StudioMediaBucket.Arn}/renders/*
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt SharedCoreContract.ProjectTableArn
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !GetAtt SharedCoreContract.KmsKeyArn
+      Tags: *RoleTags
+
+  ProviderSubmitterRole:
+    Type: AWS::IAM::Role
+    DependsOn: SharedCoreContract
+    Properties:
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: ProviderSubmitterBootstrapAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [transcribe:GetTranscriptionJob, transcribe:StartTranscriptionJob]
+                Resource: '*'
+              - Effect: Allow
+                Action: sagemaker:InvokeEndpointAsync
+                Resource: !Sub arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/studio-${Environment}-*
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub ${StudioMediaBucket.Arn}/enhanced/*
+                  - !Sub ${StudioMediaBucket.Arn}/previews/*
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt SharedCoreContract.ProjectTableArn
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !GetAtt SharedCoreContract.KmsKeyArn
+      Tags: *RoleTags
+
+  CallbackRole:
+    Type: AWS::IAM::Role
+    DependsOn: SharedCoreContract
+    Properties:
+      AssumeRolePolicyDocument: *LambdaTrust
+      Policies:
+        - PolicyName: CallbackBootstrapAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [states:SendTaskFailure, states:SendTaskHeartbeat, states:SendTaskSuccess]
+                Resource: '*'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:TransactWriteItems, dynamodb:UpdateItem]
+                Resource: !GetAtt SharedCoreContract.ProjectTableArn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub ${StudioMediaBucket.Arn}/enhanced/*
+                  - !Sub ${StudioMediaBucket.Arn}/previews/*
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt SharedCoreContract.KmsKeyArn
+      Tags: *RoleTags
+
+  EnhancementEndpointRole:
+    Type: AWS::IAM::Role
+    DependsOn: SharedCoreContract
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: sagemaker.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: EnhancementEndpointBootstrapAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub ${StudioMediaBucket.Arn}/enhanced/*
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:ListBucket]
+                Resource: !GetAtt StudioMediaBucket.Arn
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !GetAtt SharedCoreContract.KmsKeyArn
+      Tags: *RoleTags
+
+  StudioRuntimeLoggingPolicy:
+    Type: AWS::IAM::Policy
+    DependsOn: SharedCoreContract
+    Properties:
+      PolicyName: !Sub ${AWS::StackName}-runtime-logging
+      Roles:
+        - !Ref ProjectStoreRole
+        - !Ref ApiRole
+        - !Ref MediaWorkerRole
+        - !Ref ProviderSubmitterRole
+        - !Ref CallbackRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/studio/${Environment}/*:*
+
+  ProjectStoreLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: SharedCoreContract
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /studio/${Environment}/project-store
+      RetentionInDays: !Ref LogRetentionInDays
+      Tags: *RoleTags
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: SharedCoreContract
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /studio/${Environment}/api
+      RetentionInDays: !Ref LogRetentionInDays
+      Tags: *RoleTags
+  MediaWorkerLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: SharedCoreContract
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /studio/${Environment}/media-worker
+      RetentionInDays: !Ref LogRetentionInDays
+      Tags: *RoleTags
+  ProviderSubmitterLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: SharedCoreContract
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /studio/${Environment}/provider-submitter
+      RetentionInDays: !Ref LogRetentionInDays
+      Tags: *RoleTags
+  CallbackLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: SharedCoreContract
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /studio/${Environment}/callback
+      RetentionInDays: !Ref LogRetentionInDays
+      Tags: *RoleTags
+  EnhancementEndpointLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: SharedCoreContract
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /aws/sagemaker/Endpoints/studio-${Environment}-resemble-enhance
+      RetentionInDays: !Ref LogRetentionInDays
+      Tags: *RoleTags
+
+Outputs:
+  BootstrapContractVersion:
+    Description: Typed Studio bootstrap contract version.
+    Value: studio-bootstrap-v1
+  SharedCoreContractVersion:
+    Description: Verified shared core contract version.
+    Value: !GetAtt SharedCoreContract.ContractVersion
+  CoreStackName:
+    Description: Verified shared core stack.
+    Value: !GetAtt SharedCoreContract.CoreStackName
+  ProjectTableName:
+    Description: Verified shared Project_Store table name.
+    Value: !GetAtt SharedCoreContract.ProjectTableName
+  ProjectTableArn:
+    Description: Verified shared Project_Store table ARN.
+    Value: !GetAtt SharedCoreContract.ProjectTableArn
+  ProjectTableStreamArn:
+    Description: Verified shared Project_Store stream ARN.
+    Value: !GetAtt SharedCoreContract.ProjectTableStreamArn
+  EventBusName:
+    Description: Verified shared EventBridge bus name.
+    Value: !GetAtt SharedCoreContract.EventBusName
+  EventBusArn:
+    Description: Verified shared EventBridge bus ARN.
+    Value: !GetAtt SharedCoreContract.EventBusArn
+  KmsKeyArn:
+    Description: Verified shared customer-managed KMS key ARN.
+    Value: !GetAtt SharedCoreContract.KmsKeyArn
+  UserPoolId:
+    Description: Verified shared Cognito user pool ID.
+    Value: !GetAtt SharedCoreContract.UserPoolId
+  UserPoolClientId:
+    Description: Verified shared Cognito app client ID.
+    Value: !GetAtt SharedCoreContract.UserPoolClientId
+  MediaBucketName:
+    Description: Studio media bucket name.
+    Value: !Ref StudioMediaBucket
+  MediaBucketArn:
+    Description: Studio media bucket ARN.
+    Value: !GetAtt StudioMediaBucket.Arn
+  RawKeyNamespace:
+    Value: raw/owners/{sub}/projects/{projectId}/tracks/{trackId}/assets/{assetId}/
+  EnhancedKeyNamespace:
+    Value: enhanced/owners/{sub}/projects/{projectId}/tracks/{trackId}/assets/{assetId}/
+  PreviewsKeyNamespace:
+    Value: previews/owners/{sub}/projects/{projectId}/tracks/{trackId}/assets/{assetId}/
+  RendersKeyNamespace:
+    Value: renders/owners/{sub}/projects/{projectId}/tracks/{trackId}/exports/{exportId}/
+
+  ProjectStoreRoleArn:
+    Value: !GetAtt ProjectStoreRole.Arn
+  ApiRoleArn:
+    Value: !GetAtt ApiRole.Arn
+  MediaWorkerRoleArn:
+    Value: !GetAtt MediaWorkerRole.Arn
+  ProviderSubmitterRoleArn:
+    Value: !GetAtt ProviderSubmitterRole.Arn
+  CallbackRoleArn:
+    Value: !GetAtt CallbackRole.Arn
+  EnhancementEndpointRoleArn:
+    Value: !GetAtt EnhancementEndpointRole.Arn
+  ProjectStoreLogGroupName:
+    Value: !Ref ProjectStoreLogGroup
+  ApiLogGroupName:
+    Value: !Ref ApiLogGroup
+  MediaWorkerLogGroupName:
+    Value: !Ref MediaWorkerLogGroup
+  ProviderSubmitterLogGroupName:
+    Value: !Ref ProviderSubmitterLogGroup
+  CallbackLogGroupName:
+    Value: !Ref CallbackLogGroup
+  EnhancementEndpointLogGroupName:
+    Value: !Ref EnhancementEndpointLogGroup

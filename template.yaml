@@ -90,7 +90,7 @@ Resources:
         - Statement:
             - Effect: Allow
               Action: [transcribe:StartTranscriptionJob, transcribe:GetTranscriptionJob]
-              Resource: !Sub arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/*
+              Resource: '*'
       Events:
         CreateTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /tracks } }
         ListTracks: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /tracks } }

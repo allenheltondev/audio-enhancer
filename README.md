@@ -11,7 +11,7 @@ echo and regenerate a fuller voice. The enhancement model is
 | `template.yaml` | Bucket, tracks table and the API (SAM). |
 | `enhancement/endpoint.yaml` | SageMaker async GPU endpoint that scales to zero when idle. |
 
-There is no web editor yet.
+`web/` is a web app with a transcript-synced player; editing and export are not built yet.
 
 ## 1. Hear it on your own recordings first
 
@@ -59,6 +59,23 @@ Stereo input is mixed to mono.
 Poll the same way for `transcriptStatus`; when it is `READY`, `transcriptUrl` is a JSON file
 `{"words": [{"text", "start", "end", "confidence", "speaker"?}]}` with times in seconds.
 Media objects expire after 90 days.
+
+## Run the web app
+
+`web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript
+following along. Try it without AWS first, against an in-browser fake API with sample audio:
+
+```powershell
+cd web; npm install
+npm run dev:mock               # http://localhost:5173
+```
+
+Against your deployment, copy `web/.env.example` to `web/.env.local` and fill in the stack's
+`ApiUrl`, your Cognito hosted UI domain and app client id, then `npm run dev`. The app client must
+be public (no secret), allow the authorization code grant with the `openid` and `email` scopes, and
+list `http://localhost:5173/` as both a callback and a sign-out URL. `npm run build` writes a static
+site to `web/dist`; add its origin to `AllowedOrigins` and to the app client's URLs.
+`cd web; npm run verify` typechecks, runs the unit tests and builds.
 
 ## Tests
 

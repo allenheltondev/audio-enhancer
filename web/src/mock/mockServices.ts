@@ -1,0 +1,147 @@
+// An in-browser stand-in for the API and Cognito, for `npm run dev:mock`. State lives in memory
+// and resets on reload. Enhancement and transcription finish after a short simulated delay;
+// a file whose name contains "fail" fails both, to show the error states.
+import type { ApiClient, Track, Transcript } from "../api/types";
+import { ApiError, contentTypeOf } from "../api/types";
+import type { Auth, User } from "../auth/types";
+import enhancedUrl from "./sample-enhanced.mp3";
+import originalUrl from "./sample-original.mp3";
+import sampleTranscript from "./sample-transcript.json";
+
+const ENHANCE_MS = 9000;
+const TRANSCRIBE_MS = 6000;
+const TRANSCRIPT_URL = "mock://sample-transcript";
+
+interface MockTrack extends Track {
+  /** When a simulated job finishes (epoch ms). */
+  enhanceDoneAt?: number;
+  transcribeDoneAt?: number;
+  /** Audio to use for both sources: an uploaded file's blob URL, or the bundled sample. */
+  uploadedUrl?: string;
+}
+
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function seed(): MockTrack[] {
+  const base = { contentType: "audio/wav", rawUrl: originalUrl };
+  return [
+    { ...base, trackId: "t-episode-12", filename: "Episode 12 - Studio at home.wav", status: "ENHANCED", createdAt: minutesAgo(48),
+      enhancedUrl, transcriptStatus: "READY", transcriptUrl: TRANSCRIPT_URL },
+    { ...base, trackId: "t-interview", filename: "Interview raw take.wav", status: "UPLOADING", createdAt: minutesAgo(60 * 26),
+      transcriptStatus: "NONE" },
+    { ...base, trackId: "t-voiceover", filename: "Voiceover draft 3.m4a", contentType: "audio/x-m4a", status: "ENHANCING",
+      createdAt: minutesAgo(3), transcriptStatus: "TRANSCRIBING", enhanceDoneAt: Date.now() + ENHANCE_MS, transcribeDoneAt: Date.now() + TRANSCRIBE_MS },
+    { ...base, trackId: "t-fail", filename: "Phone memo (fail).mp3", contentType: "audio/mpeg", status: "FAILED", createdAt: minutesAgo(60 * 24 * 6),
+      transcriptStatus: "FAILED" },
+  ];
+}
+
+export function createMockApi(): ApiClient {
+  const tracks = seed();
+  let nextId = 1;
+
+  function find(trackId: string): MockTrack {
+    const track = tracks.find((t) => t.trackId === trackId);
+    if (!track) throw new ApiError(404, "Track not found.");
+    return settle(track);
+  }
+
+  /** Finish any simulated job whose time has come, like the real API does when polled. */
+  function settle(track: MockTrack): MockTrack {
+    const fails = /fail/i.test(track.filename);
+    const audio = track.uploadedUrl;
+    if (track.status === "ENHANCING" && track.enhanceDoneAt! <= Date.now()) {
+      track.status = fails ? "FAILED" : "ENHANCED";
+      if (!fails) track.enhancedUrl = audio ?? enhancedUrl;
+    }
+    if (track.transcriptStatus === "TRANSCRIBING" && track.transcribeDoneAt! <= Date.now()) {
+      track.transcriptStatus = fails ? "FAILED" : "READY";
+      if (!fails) track.transcriptUrl = TRANSCRIPT_URL;
+    }
+    return track;
+  }
+
+  const view = (track: MockTrack): Track => {
+    const { enhanceDoneAt: _e, transcribeDoneAt: _t, uploadedUrl: _u, ...shown } = track;
+    return { ...shown };
+  };
+
+  return {
+    async listTracks() {
+      await wait(250);
+      return [...tracks].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map(({ trackId, filename, status, createdAt }) => ({ trackId, filename, status, createdAt }));
+    },
+    async getTrack(trackId) {
+      await wait(150);
+      return view(find(trackId));
+    },
+    async uploadTrack(file, onProgress) {
+      await wait(200);
+      const track: MockTrack = {
+        trackId: `t-upload-${nextId++}`, filename: file.name, contentType: contentTypeOf(file) ?? file.type,
+        status: "UPLOADING", createdAt: new Date().toISOString(), transcriptStatus: "NONE",
+      };
+      tracks.push(track);
+      // Pretend to upload at a rate that makes progress visible for small files too.
+      const steps = 20;
+      for (let i = 1; i <= steps; i++) {
+        await wait(Math.min(120, 30 + file.size / 2e6));
+        onProgress(i / steps);
+      }
+      track.uploadedUrl = URL.createObjectURL(file);
+      track.rawUrl = track.uploadedUrl;
+      return view(track);
+    },
+    async enhance(trackId) {
+      await wait(300);
+      const track = find(trackId);
+      if (!track.rawUrl) throw new ApiError(409, "The upload has not finished.");
+      if (track.status !== "ENHANCING") Object.assign(track, { status: "ENHANCING", enhancedUrl: undefined, enhanceDoneAt: Date.now() + ENHANCE_MS });
+      return view(track);
+    },
+    async transcribe(trackId) {
+      await wait(300);
+      const track = find(trackId);
+      if (!track.rawUrl) throw new ApiError(409, "The upload has not finished.");
+      if (track.transcriptStatus !== "TRANSCRIBING") {
+        Object.assign(track, { transcriptStatus: "TRANSCRIBING", transcriptUrl: undefined, transcribeDoneAt: Date.now() + TRANSCRIBE_MS });
+      }
+      return view(track);
+    },
+    async getTranscript(track) {
+      await wait(200);
+      if (track.transcriptUrl !== TRANSCRIPT_URL) throw new ApiError(404, "The transcript is not ready.");
+      // Uploaded files get the sample's transcript too: there is no recognizer in mock mode.
+      return structuredClone(sampleTranscript) as Transcript;
+    },
+  };
+}
+
+export function createMockAuth(): Auth {
+  const KEY = "mock.signedOut";
+  const listeners = new Set<() => void>();
+  const demo: User = { name: "demo@example.com" };
+  let user: User | null = sessionStorage.getItem(KEY) ? null : demo;
+  const set = (next: User | null) => {
+    user = next;
+    if (next) sessionStorage.removeItem(KEY);
+    else sessionStorage.setItem(KEY, "1");
+    listeners.forEach((listener) => listener());
+  };
+  return {
+    async init() {},
+    getUser: () => user,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async getAccessToken() {
+      if (!user) throw new Error("Not signed in.");
+      return "mock-token";
+    },
+    signIn: () => set(demo),
+    signOut: () => set(null),
+  };
+}

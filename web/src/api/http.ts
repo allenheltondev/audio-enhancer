@@ -1,0 +1,60 @@
+// The real API client: JSON over fetch with a Cognito access token, and an S3 form POST upload.
+import { ApiError, contentTypeOf, type ApiClient, type Track, type TrackSummary, type Transcript } from "./types";
+
+export function createHttpClient(baseUrl: string, getToken: () => Promise<string>, onUnauthorized: () => void): ApiClient {
+  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { authorization: `Bearer ${await getToken()}` };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const response = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const data = (await response.json().catch(() => undefined)) as (T & { message?: string }) | undefined;
+    if (response.status === 401) onUnauthorized();
+    if (!response.ok) throw new ApiError(response.status, data?.message ?? `Request failed (${response.status}).`);
+    return data as T;
+  }
+  const track = (data: { track: Track }): Track => ({ ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE" });
+
+  return {
+    async listTracks() {
+      return (await request<{ tracks: TrackSummary[] }>("GET", "/tracks")).tracks;
+    },
+    async getTrack(trackId) {
+      return track(await request("GET", `/tracks/${encodeURIComponent(trackId)}`));
+    },
+    async uploadTrack(file, onProgress) {
+      const created = await request<{ track: Track; upload: { url: string; fields: Record<string, string> } }>(
+        "POST", "/tracks", { filename: file.name, contentType: contentTypeOf(file) });
+      const form = new FormData();
+      for (const [name, value] of Object.entries(created.upload.fields)) form.append(name, value);
+      form.append("file", file); // S3 ignores fields after the file, so it goes last
+      await postForm(created.upload.url, form, onProgress);
+      return track(created);
+    },
+    async enhance(trackId) {
+      return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/enhance`));
+    },
+    async transcribe(trackId) {
+      return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/transcribe`));
+    },
+    async getTranscript(t) {
+      if (!t.transcriptUrl) throw new ApiError(404, "The transcript is not ready.");
+      const response = await fetch(t.transcriptUrl);
+      if (!response.ok) throw new ApiError(response.status, "Could not load the transcript.");
+      return (await response.json()) as Transcript;
+    },
+  };
+}
+
+/** fetch() can't report upload progress, so this uses XMLHttpRequest. */
+function postForm(url: string, form: FormData, onProgress: (fraction: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) { onProgress(1); resolve(); }
+      else reject(new ApiError(xhr.status, `The upload was rejected (${xhr.status}).`));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "The upload failed. Check your connection and try again."));
+    xhr.send(form);
+  });
+}

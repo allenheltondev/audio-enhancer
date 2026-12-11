@@ -1,0 +1,73 @@
+// The API's shapes and the one interface the UI talks to. Real and mock clients implement it.
+
+export type TrackStatus = "UPLOADING" | "ENHANCING" | "ENHANCED" | "FAILED";
+export type TranscriptStatus = "NONE" | "TRANSCRIBING" | "READY" | "FAILED";
+
+export interface TrackSummary {
+  trackId: string;
+  filename: string;
+  status: TrackStatus;
+  createdAt: string;
+}
+
+export interface Track extends TrackSummary {
+  contentType: string;
+  /** Presigned, expires after ~15 minutes. Present once the upload has finished. */
+  rawUrl?: string;
+  /** Presigned, expires after ~15 minutes. Present once status is ENHANCED. */
+  enhancedUrl?: string;
+  transcriptStatus: TranscriptStatus;
+  transcriptUrl?: string;
+}
+
+/** One recognised word. Times are in seconds; punctuation is attached to the text. */
+export interface Word {
+  text: string;
+  start: number;
+  end: number;
+  confidence?: number;
+  speaker?: string;
+}
+
+export interface Transcript {
+  words: Word[];
+}
+
+export interface ApiClient {
+  listTracks(): Promise<TrackSummary[]>;
+  getTrack(trackId: string): Promise<Track>;
+  /** Creates the track and uploads the file, reporting progress as a 0-1 fraction. */
+  uploadTrack(file: File, onProgress: (fraction: number) => void): Promise<Track>;
+  enhance(trackId: string): Promise<Track>;
+  transcribe(trackId: string): Promise<Track>;
+  getTranscript(track: Track): Promise<Transcript>;
+}
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export const CONTENT_TYPES = ["audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/flac"];
+export const MAX_UPLOAD_BYTES = 1024 ** 3;
+
+const BY_EXTENSION: Record<string, string> = {
+  wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/x-m4a", mp4: "audio/mp4", flac: "audio/flac",
+};
+
+/** Browsers report audio types inconsistently (or not at all), so fall back to the extension. */
+export function contentTypeOf(file: { name: string; type: string }): string | undefined {
+  if (CONTENT_TYPES.includes(file.type)) return file.type;
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return BY_EXTENSION[ext];
+}
+
+/** Why a file can't be uploaded, or undefined if it can. */
+export function uploadProblem(file: { name: string; type: string; size: number }): string | undefined {
+  if (!contentTypeOf(file)) return `${file.name} is not a supported format. Use WAV, MP3, M4A or FLAC.`;
+  if (file.size === 0) return `${file.name} is empty.`;
+  if (file.size > MAX_UPLOAD_BYTES) return `${file.name} is larger than 1 GB.`;
+  return undefined;
+}

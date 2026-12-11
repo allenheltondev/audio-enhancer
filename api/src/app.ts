@@ -40,6 +40,8 @@ export const MAX_CUTS = 5000;
 export interface Deps {
   tracks: {
     put(track: Track): Promise<void>;
+    /** Writes only the given fields, so concurrent requests changing different fields do not overwrite each other. */
+    patch(track: Track, fields: Partial<Track>): Promise<Track>;
     get(userId: string, trackId: string): Promise<Track | undefined>;
     list(userId: string): Promise<Track[]>;
   };
@@ -122,9 +124,7 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
   const status: TrackStatus | undefined = (await deps.storage.exists(track.enhancedKey)) ? "ENHANCED"
     : (await deps.storage.exists(track.failureKey)) ? "FAILED" : undefined;
   if (!status) return track;
-  const updated = { ...track, status };
-  await deps.tracks.put(updated);
-  return updated;
+  return deps.tracks.patch(track, { status });
 }
 
 const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
@@ -137,9 +137,7 @@ async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
   if (job === "COMPLETED") {
     await deps.storage.putJson(transcriptKey(track, "words.json"), normalizeTranscript(await deps.storage.getJson(transcriptKey(track, "provider.json"))));
   }
-  const updated: Track = { ...track, transcriptStatus: job === "COMPLETED" ? "READY" : "FAILED" };
-  await deps.tracks.put(updated);
-  return updated;
+  return deps.tracks.patch(track, { transcriptStatus: job === "COMPLETED" ? "READY" : "FAILED" });
 }
 
 async function view(deps: Deps, track: Track) {
@@ -192,8 +190,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (track.status === "ENHANCING") return json(202, { track: await view(deps, track) });
       if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
       const started = await deps.enhancer.start(track.rawKey, track.contentType, track.trackId);
-      const updated: Track = { ...track, status: "ENHANCING", ...started };
-      await deps.tracks.put(updated);
+      const updated = await deps.tracks.patch(track, { status: "ENHANCING", ...started });
       return json(202, { track: await view(deps, updated) });
     }
     case "POST /tracks/{trackId}/transcribe": {
@@ -204,8 +201,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
       const transcriptJob = `${track.trackId}-${deps.newId()}`;
       await deps.transcriber.start(transcriptJob, track.rawKey, transcriptKey(track, "provider.json"), MAX_SPEAKERS);
-      const updated: Track = { ...track, transcriptStatus: "TRANSCRIBING", transcriptJob };
-      await deps.tracks.put(updated);
+      const updated = await deps.tracks.patch(track, { transcriptStatus: "TRANSCRIBING", transcriptJob });
       return json(202, { track: await view(deps, updated) });
     }
     case "PUT /tracks/{trackId}/edits": {
@@ -215,8 +211,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!body) return error(400, "The body must be a JSON object with a cuts array.");
       const cuts = parseCuts(body.cuts);
       if (typeof cuts === "string") return error(400, cuts);
-      const updated: Track = { ...track, cuts };
-      await deps.tracks.put(updated);
+      const updated = await deps.tracks.patch(track, { cuts });
       return json(200, { track: await view(deps, updated) });
     }
     default:

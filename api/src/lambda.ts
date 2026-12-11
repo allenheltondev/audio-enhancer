@@ -3,7 +3,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { InvokeEndpointAsyncCommand, SageMakerRuntimeClient } from "@aws-sdk/client-sagemaker-runtime";
 import { TranscribeClient, GetTranscriptionJobCommand, StartTranscriptionJobCommand } from "@aws-sdk/client-transcribe";
-import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle, type Deps, type HttpEvent, type HttpResult, type Track } from "./app.js";
@@ -33,6 +33,15 @@ function keyOf(location: string | undefined): string {
 const deps: Deps = {
   tracks: {
     async put(track) { await db.send(new PutCommand({ TableName: TABLE, Item: track })); },
+    async patch(track, fields) {
+      const names = Object.keys(fields).filter((name) => fields[name as keyof Track] !== undefined);
+      await db.send(new UpdateCommand({ TableName: TABLE, Key: { userId: track.userId, trackId: track.trackId },
+        UpdateExpression: `SET ${names.map((_, index) => `#f${index} = :v${index}`).join(", ")}`,
+        ExpressionAttributeNames: Object.fromEntries(names.map((name, index) => [`#f${index}`, name])),
+        ExpressionAttributeValues: Object.fromEntries(names.map((name, index) => [`:v${index}`, fields[name as keyof Track]])),
+        ConditionExpression: "attribute_exists(trackId)" }));
+      return { ...track, ...fields };
+    },
     async get(userId, trackId) {
       return (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, trackId } }))).Item as Track | undefined;
     },

@@ -14,6 +14,11 @@ function world() {
   const deps: Deps = {
     tracks: {
       async put(track) { tracks.set(`${track.userId}/${track.trackId}`, track); },
+      async patch(track, fields) {
+        const key = `${track.userId}/${track.trackId}`;
+        tracks.set(key, { ...tracks.get(key)!, ...fields }); // merge into what is stored, like a partial update
+        return { ...track, ...fields };
+      },
       async get(userId, trackId) { return tracks.get(`${userId}/${trackId}`); },
       async list(userId) { return [...tracks.values()].filter((track) => track.userId === userId); },
     },
@@ -42,7 +47,7 @@ function world() {
     const result = await handle(deps, event);
     return { status: result.statusCode, body: JSON.parse(result.body) };
   };
-  return { call, objects, started, transcribed, json, jobs };
+  return { call, deps, objects, started, transcribed, json, jobs };
 }
 const upload = { filename: "my episode.m4a", contentType: "audio/mp4" };
 
@@ -226,4 +231,23 @@ test("edits: another user cannot read or save a track's cuts", async () => {
   assert.equal((await call("bob", "GET /tracks/{trackId}", { trackId: "track-1" })).status, 404);
   assert.equal((await call(undefined, "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [] } })).status, 401);
   assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.cuts, [{ start: 1, end: 2 }]);
+});
+
+test("saving edits while a status refresh is in flight keeps both changes", async () => {
+  const { call, objects, deps } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" });
+  objects.add("enhanced/track-1.out");
+  // A poll reads the track, then an edit is saved before the poll writes the new status.
+  const exists = deps.storage.exists;
+  let saved = false;
+  deps.storage.exists = async (key) => {
+    if (!saved) { saved = true; await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 1, end: 2 }] } }); }
+    return exists(key);
+  };
+  await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  const after = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(after.body.track.status, "ENHANCED");
+  assert.deepEqual(after.body.track.cuts, [{ start: 1, end: 2 }]);
 });

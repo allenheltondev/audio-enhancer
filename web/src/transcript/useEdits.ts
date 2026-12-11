@@ -4,14 +4,14 @@
 // is saved and what playback skips. Loading goes the other way, with deletedFromCuts.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiClient, Cut, Word } from "../api/types";
-import { cutsFromDeleted, deletedFromCuts } from "./cuts";
+import { cutsFromDeleted, deletedFromCuts, remapDeleted } from "./cuts";
 
 const SAVE_DELAY_MS = 1000;
 const NO_CUTS: readonly Cut[] = [];
 
 export type SaveState = "idle" | "saving" | "saved" | "failed";
 
-interface History {
+export interface History {
   /** The transcript these indices refer to. */
   words: readonly Word[];
   past: ReadonlySet<number>[];
@@ -19,15 +19,24 @@ interface History {
   future: ReadonlySet<number>[];
 }
 
+/** The same history on a new version of the transcript: every state is carried over by time. */
+export function remapHistory(history: History, words: readonly Word[]): History {
+  const map = (deleted: ReadonlySet<number>) => remapDeleted(history.words, words, deleted);
+  return { words, past: history.past.map(map), present: map(history.present), future: history.future.map(map) };
+}
+
 /**
- * `savedCuts` is read once, when `words` arrive; after that local edits win over what the server
- * reports on polls. Until a transcript is loaded the saved cuts are passed through for playback.
+ * `savedCuts` is read once, when the first `words` arrive; after that local edits win over what the
+ * server reports on polls. When the words are replaced (proofreading finished, a correction was
+ * reverted) the edits and the undo history are carried over to the new words rather than reloaded,
+ * since they may hold edits not saved yet. Until a transcript is loaded the saved cuts are passed
+ * through for playback.
  */
 export function useEdits(api: ApiClient, trackId: string, words: readonly Word[] | undefined, savedCuts: readonly Cut[] | undefined) {
   const [history, setHistory] = useState<History>();
   if (words && savedCuts && history?.words !== words) {
     // Derived state, set during render so the first paint already shows the loaded edits.
-    setHistory({ words, past: [], present: deletedFromCuts(words, savedCuts), future: [] });
+    setHistory(history ? remapHistory(history, words) : { words, past: [], present: deletedFromCuts(words, savedCuts), future: [] });
   }
   const current = history?.words === words ? history : undefined;
   const deleted = current?.present ?? EMPTY;

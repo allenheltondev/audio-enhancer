@@ -3,7 +3,8 @@
 
 import { cutsDigest, type Cut } from "./edits.js";
 import type { ExportFormat } from "./render.js";
-import { normalizeTranscript } from "./transcript.js";
+import { countCorrections, revertWords } from "./proofread.js";
+import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat };
 
@@ -11,6 +12,7 @@ export type TrackStatus = "UPLOADING" | "ENHANCING" | "ENHANCED" | "FAILED";
 
 export type TranscriptStatus = "NONE" | "TRANSCRIBING" | "READY" | "FAILED";
 export type TranscribeJobStatus = "IN_PROGRESS" | "COMPLETED" | "FAILED";
+export type ProofreadStatus = "NONE" | "RUNNING" | "DONE" | "FAILED";
 
 /** Speakers Transcribe is asked to tell apart (a host and a guest). */
 export const MAX_SPEAKERS = 2;
@@ -35,6 +37,15 @@ export interface Track {
   cuts?: Cut[];
   /** The latest export of the edited audio. */
   export?: TrackExport;
+  /** Missing means NONE. DONE means words.json holds the proofread words; NONE means it holds Transcribe's. */
+  proofreadStatus?: ProofreadStatus;
+  /** The current proofreading job; a worker only records its result while its job is still this one. */
+  proofreadJob?: string;
+  proofreadStartedAt?: string;
+  /** Corrections in words.json (words with an `original`). */
+  proofreadCorrections?: number;
+  /** Bumped every time words.json is rewritten, so the web app knows to fetch it again. Missing means 0. */
+  transcriptRevision?: number;
 }
 
 export type ExportSource = "enhanced" | "raw";
@@ -58,6 +69,15 @@ export interface ExportJob { userId: string; trackId: string; exportId: string }
 
 /** A RUNNING export older than this has lost its worker (which times out after 15 minutes). */
 export const EXPORT_STALE_MS = 20 * 60 * 1000;
+
+/** What the API asks the proofreading worker to do. */
+export interface ProofreadJob { userId: string; trackId: string; jobId: string }
+
+/** Proofreading's worker also times out after 15 minutes. */
+export const PROOFREAD_STALE_MS = 20 * 60 * 1000;
+
+/** Most corrections reverted in one request. */
+export const MAX_REVERTS = 5000;
 
 /** Plenty for hours of audio cut word by word, while keeping the track item well under DynamoDB's 400 KB. */
 export const MAX_CUTS = 5000;
@@ -90,6 +110,10 @@ export interface Deps {
   exporter: {
     /** Invokes the export worker without waiting for it. */
     start(job: ExportJob): Promise<void>;
+  };
+  proofreader: {
+    /** Invokes the proofreading worker without waiting for it. */
+    start(job: ProofreadJob): Promise<void>;
   };
   newId(): string;
   now(): string;
@@ -159,15 +183,53 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
 
 export const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
 
-/** A TRANSCRIBING track is finished once Transcribe completes (normalize its output once) or fails. */
+const nextRevision = (track: Track) => ({ transcriptRevision: (track.transcriptRevision ?? 0) + 1 });
+
+/**
+ * A TRANSCRIBING track is finished once Transcribe completes or fails. On completion its output is
+ * normalized once, kept untouched in words.raw.json and copied to words.json, and proofreading starts.
+ */
 async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
   if (track.transcriptStatus !== "TRANSCRIBING" || !track.transcriptJob) return track;
   const job = await deps.transcriber.status(track.transcriptJob);
   if (job === "IN_PROGRESS") return track;
-  if (job === "COMPLETED") {
-    await deps.storage.putJson(transcriptKey(track, "words.json"), normalizeTranscript(await deps.storage.getJson(transcriptKey(track, "provider.json"))));
+  if (job === "FAILED") return deps.tracks.patch(track, { transcriptStatus: "FAILED" });
+  const words = normalizeTranscript(await deps.storage.getJson(transcriptKey(track, "provider.json")));
+  await deps.storage.putJson(transcriptKey(track, "words.raw.json"), words);
+  await deps.storage.putJson(transcriptKey(track, "words.json"), words);
+  const ready = await deps.tracks.patch(track, { transcriptStatus: "READY", ...nextRevision(track), proofreadCorrections: 0, ...proofreadRunning(deps) });
+  return (await invokeProofreader(deps, ready)).track;
+}
+
+const proofreadRunning = (deps: Deps) => ({ proofreadStatus: "RUNNING" as const, proofreadJob: deps.newId(), proofreadStartedAt: deps.now() });
+
+/** Starts the worker for a track already marked RUNNING. If it cannot be invoked, proofreading is FAILED, never stuck. */
+async function invokeProofreader(deps: Deps, track: Track): Promise<{ track: Track; error?: unknown }> {
+  try {
+    await deps.proofreader.start({ userId: track.userId, trackId: track.trackId, jobId: track.proofreadJob! });
+    return { track };
+  } catch (error) {
+    console.error(error);
+    return { track: await deps.tracks.patch(track, { proofreadStatus: "FAILED" }), error };
   }
-  return deps.tracks.patch(track, { transcriptStatus: job === "COMPLETED" ? "READY" : "FAILED" });
+}
+
+/** The worker marks its job DONE or FAILED; one RUNNING for too long has crashed or timed out. */
+async function refreshProofread(deps: Deps, track: Track): Promise<Track> {
+  if (track.proofreadStatus !== "RUNNING" || Date.parse(deps.now()) - Date.parse(track.proofreadStartedAt ?? "") <= PROOFREAD_STALE_MS) return track;
+  return deps.tracks.patch(track, { proofreadStatus: "FAILED" });
+}
+
+const wordsOf = (value: unknown) => (value as Partial<Transcript> | undefined)?.words ?? [];
+
+/** Word indices from a request body, or why they are invalid. */
+function parseIndices(value: unknown, length: number): number[] | string {
+  if (!Array.isArray(value) || value.length === 0) return "indices must be a non-empty array.";
+  if (value.length > MAX_REVERTS) return `indices can have at most ${MAX_REVERTS} items.`;
+  for (const [n, i] of value.entries()) {
+    if (typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= length) return `indices[${n}] must be the index of a word (0 to ${length - 1}).`;
+  }
+  return value as number[];
 }
 
 /** The worker marks its export READY or FAILED; one RUNNING for too long has crashed or timed out. */
@@ -191,12 +253,16 @@ async function exportView(deps: Deps, track: Track) {
 }
 
 async function view(deps: Deps, track: Track) {
-  const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, export: _export, ...shown } = track;
+  const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, export: _export,
+    proofreadJob: _proofreadJob, proofreadCorrections, ...shown } = track;
   return {
     ...shown,
     export: track.export ? await exportView(deps, track) : undefined,
     transcriptStatus: track.transcriptStatus ?? "NONE",
     cuts: track.cuts ?? [],
+    proofreadStatus: track.proofreadStatus ?? "NONE",
+    corrections: proofreadCorrections ?? 0,
+    transcriptRevision: track.transcriptRevision ?? 0,
     transcriptUrl: track.transcriptStatus === "READY"
       ? await deps.storage.presignInline(transcriptKey(track, "words.json"), "application/json") : undefined,
     rawUrl: track.status === "UPLOADING" ? undefined : await deps.storage.presignDownload(rawKey, track.filename, track.contentType),
@@ -232,7 +298,8 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
-      return json(200, { track: await view(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, track)))) });
+      const refreshed = await refreshProofread(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, track))));
+      return json(200, { track: await view(deps, refreshed) });
     }
     case "POST /tracks/{trackId}/enhance": {
       const found = await deps.tracks.get(userId, trackId);
@@ -292,6 +359,47 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
         throw startError;
       }
       return json(202, { track: await view(deps, updated) });
+    }
+    case "POST /tracks/{trackId}/proofread": {
+      const found = await deps.tracks.get(userId, trackId);
+      if (!found) return error(404, "Track not found.");
+      const track = await refreshProofread(deps, await refreshTranscript(deps, found));
+      if (track.transcriptStatus !== "READY") return error(409, "The track has no transcript yet.");
+      if (track.proofreadStatus === "RUNNING") return json(202, { track: await view(deps, track) });
+      // Tracks transcribed before proofreading existed have only words.json, which is still untouched.
+      const raw = transcriptKey(track, "words.raw.json");
+      if (!(await deps.storage.exists(raw))) await deps.storage.putJson(raw, await deps.storage.getJson(transcriptKey(track, "words.json")));
+      const started = await invokeProofreader(deps, await deps.tracks.patch(track, proofreadRunning(deps)));
+      if (started.error) return error(503, "Proofreading could not be started. Try again.");
+      return json(202, { track: await view(deps, started.track) });
+    }
+    case "DELETE /tracks/{trackId}/proofread": {
+      const found = await deps.tracks.get(userId, trackId);
+      if (!found) return error(404, "Track not found.");
+      const track = await refreshTranscript(deps, found);
+      if (track.transcriptStatus !== "READY") return error(409, "The track has no transcript yet.");
+      // Status first: a worker still running for this track then finds its job gone and records nothing.
+      const updated = await deps.tracks.patch(track, { proofreadStatus: "NONE", proofreadCorrections: 0, ...nextRevision(track) });
+      const raw = transcriptKey(track, "words.raw.json");
+      if (await deps.storage.exists(raw)) await deps.storage.putJson(transcriptKey(track, "words.json"), await deps.storage.getJson(raw));
+      return json(200, { track: await view(deps, updated) });
+    }
+    case "POST /tracks/{trackId}/proofread/revert": {
+      const found = await deps.tracks.get(userId, trackId);
+      if (!found) return error(404, "Track not found.");
+      const body = parseBody(event);
+      if (!body) return error(400, "The body must be a JSON object with an indices array.");
+      const track = await refreshProofread(deps, found);
+      if (track.transcriptStatus !== "READY" || track.proofreadStatus !== "DONE") return error(409, "There are no proofreading corrections to revert.");
+      const key = transcriptKey(track, "words.json");
+      const words = wordsOf(await deps.storage.getJson(key));
+      const indices = parseIndices(body.indices, words.length);
+      if (typeof indices === "string") return error(400, indices);
+      const result = revertWords(words, indices);
+      if (!result.reverted) return json(200, { track: await view(deps, track) }); // already reverted
+      await deps.storage.putJson(key, { words: result.words });
+      const updated = await deps.tracks.patch(track, { proofreadCorrections: countCorrections(result.words), ...nextRevision(track) });
+      return json(200, { track: await view(deps, updated) });
     }
     default:
       return error(404, "Not found.");

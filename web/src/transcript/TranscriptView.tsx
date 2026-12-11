@@ -7,10 +7,14 @@
 // mapped to word indices through data-i. Paragraphs are memoized and only receive the active index
 // when it falls inside them, so playback re-renders one or two paragraphs per word, not the whole
 // transcript.
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+//
+// Words proofreading corrected are marked; hovering or focusing one shows what Transcribe heard,
+// with Revert. When the words are replaced (proofreading finished, a revert) a selection is carried
+// over to the new words by time, since merges change indices.
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Word } from "../api/types";
-import { RestoreIcon, ScissorsIcon } from "../components/icons";
-import { formatTime, groupParagraphs, isLowConfidence, speakerLabels, type Paragraph } from "./timeline";
+import { AlertIcon, RestoreIcon, ScissorsIcon, Spinner } from "../components/icons";
+import { findWordIndex, formatTime, groupParagraphs, isLowConfidence, speakerLabels, type Paragraph } from "./timeline";
 
 interface Props {
   words: readonly Word[];
@@ -23,17 +27,39 @@ interface Props {
   onWordClick(index: number): void;
   /** Delete or restore words first..last (inclusive). */
   onEdit(action: "delete" | "restore", first: number, last: number): void;
+  /** Put back what Transcribe heard for a corrected word. */
+  onRevert(index: number): Promise<void>;
 }
+
+/** The open "Transcribe heard" tip: which word, and where (relative to the transcript). */
+interface Tip { index: number; top: number; left: number; state?: "reverting" | "failed" }
 
 /** Keys that scroll the page; pressing one counts as the user taking over scrolling. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 
-export function TranscriptView({ words, activeIndex, playing, deleted, onWordClick, onEdit }: Props) {
+export function TranscriptView({ words, activeIndex, playing, deleted, onWordClick, onEdit, onRevert }: Props) {
   const paragraphs = useMemo(() => groupParagraphs(words), [words]);
   const labels = useMemo(() => speakerLabels(words), [words]);
   const container = useRef<HTMLDivElement>(null);
   const { detached, follow, resume } = useFollowScroll(container, activeIndex, playing);
   const selection = useWordSelection(container);
+  const tips = useCorrectionTips(container, words, onRevert);
+
+  // New words: keep the same stretch of speech selected. The browser's selection still points at the
+  // old spans, which may now hold other words.
+  const previousWords = useRef(words);
+  const selectedRange = useRef(selection.range);
+  selectedRange.current = selection.range;
+  useLayoutEffect(() => {
+    const old = previousWords.current;
+    previousWords.current = words;
+    const range = selectedRange.current;
+    const root = container.current;
+    if (old === words || !range || !root || !old[range.first] || !old[range.last]) return;
+    const first = Math.max(0, findWordIndex(words, old[range.first]!.start));
+    const last = findWordIndex(words, old[range.last]!.start);
+    if (last >= first) selectWords(root, first, last);
+  }, [words]);
 
   function handleClick(event: React.MouseEvent) {
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-i]");
@@ -83,12 +109,15 @@ export function TranscriptView({ words, activeIndex, playing, deleted, onWordCli
   }
 
   return (
-    <div className="transcript" ref={container} onClick={handleClick} onPointerDown={selection.onPointerDown}>
+    <div className="transcript" ref={container} onClick={handleClick} onPointerDown={selection.onPointerDown}
+      onPointerOver={tips.onPointerOver} onPointerOut={tips.onPointerOut} onFocus={tips.onFocus} onBlur={tips.onBlur}>
       {paragraphs.map((p, n) => (
         <ParagraphView key={p.first} paragraph={p} words={words} deleted={deleted}
           label={p.speaker && p.speaker !== paragraphs[n - 1]?.speaker ? labels.get(p.speaker) : undefined}
           speakerIndex={p.speaker ? [...labels.keys()].indexOf(p.speaker) : -1}
-          activeIndex={activeIndex >= p.first && activeIndex < p.end ? activeIndex : -1} />
+          activeIndex={activeIndex >= p.first && activeIndex < p.end ? activeIndex : -1}
+          tip={tips.tip && !selection.range && tips.tip.index >= p.first && tips.tip.index < p.end ? tips.tip : undefined}
+          tipProps={tips.tipProps} />
       ))}
       {selection.range && selection.position && (
         <div className="selection-tools" role="toolbar" aria-label="Selected words"
@@ -115,19 +144,24 @@ export function TranscriptView({ words, activeIndex, playing, deleted, onWordCli
   );
 }
 
-const ParagraphView = memo(function ParagraphView({ paragraph, words, deleted, label, speakerIndex, activeIndex }: {
+const ParagraphView = memo(function ParagraphView({ paragraph, words, deleted, label, speakerIndex, activeIndex, tip, tipProps }: {
   paragraph: Paragraph; words: readonly Word[]; deleted: ReadonlySet<number>; label?: string; speakerIndex: number; activeIndex: number;
+  tip?: Tip; tipProps: TipProps;
 }) {
   const spans = [];
   for (let i = paragraph.first; i < paragraph.end; i++) {
     const word = words[i]!;
     const cut = deleted.has(i);
-    const className = `w${i === activeIndex && !cut ? " active" : ""}${isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}`;
-    const title = cut ? "Deleted. Click to restore." : isLowConfidence(word) ? "Low confidence" : undefined;
+    const fixed = word.original !== undefined;
+    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " fixed" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}`;
+    const title = cut ? "Deleted. Click to restore." : !fixed && isLowConfidence(word) ? "Low confidence" : undefined;
     spans.push(
-      <span key={i} data-i={i} className={className} title={title}>{word.text}</span>,
-      " ",
+      <span key={i} data-i={i} className={className} title={title} tabIndex={fixed ? 0 : undefined}
+        aria-describedby={tip?.index === i ? "correction-tip" : undefined}>{word.text}</span>,
     );
+    // Right after its word, so Tab goes from the word to its Revert button.
+    if (tip?.index === i) spans.push(<CorrectionTip key="tip" tip={tip} original={word.original ?? ""} {...tipProps} />);
+    spans.push(" ");
   }
   return (
     <section className="para" data-speaker={speakerIndex >= 0 ? speakerIndex % 4 : undefined}>
@@ -139,6 +173,85 @@ const ParagraphView = memo(function ParagraphView({ paragraph, words, deleted, l
     </section>
   );
 });
+
+interface TipProps {
+  revert(): void;
+  /** Keeps the tip open while the pointer or focus is on it. */
+  hold(): void;
+  release(): void;
+}
+
+function CorrectionTip({ tip, original, revert, hold, release }: { tip: Tip; original: string } & TipProps) {
+  return (
+    <span id="correction-tip" className="correction-tip" role="group" aria-label="Correction" style={{ top: tip.top, left: tip.left }}
+      onPointerEnter={hold} onPointerLeave={release} onFocus={hold} onBlur={release}
+      onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onClick={(e) => e.stopPropagation()}>
+      {tip.state === "failed"
+        ? <span className="correction-heard failed"><AlertIcon size={14} /> Couldn't revert.</span>
+        : <span className="correction-heard">Transcribe heard <q>{original}</q></span>}
+      <button onClick={revert} disabled={tip.state === "reverting"}>
+        {tip.state === "reverting" ? <Spinner size={14} /> : <RestoreIcon size={14} />} {tip.state === "failed" ? "Retry" : "Revert"}
+      </button>
+    </span>
+  );
+}
+
+const TIP_CLOSE_MS = 250;
+
+/** Which corrected word's tip is open: on hover (with a short grace period to reach it) or focus. */
+function useCorrectionTips(container: React.RefObject<HTMLElement | null>, words: readonly Word[], onRevert: (index: number) => Promise<void>) {
+  const [tip, setTip] = useState<Tip>();
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const tipRef = useRef(tip);
+  tipRef.current = tip;
+
+  // New words may put another word at this index.
+  useEffect(() => { setTip(undefined); }, [words]);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  const open = (el: HTMLElement) => {
+    clearTimeout(closeTimer.current);
+    const index = Number(el.dataset.i);
+    if (tipRef.current?.index === index) return;
+    const root = container.current;
+    if (!root) return;
+    const rect = el.getBoundingClientRect();
+    const box = root.getBoundingClientRect();
+    const left = Math.min(Math.max(rect.left + rect.width / 2 - box.left, 120), box.width - 120);
+    setTip({ index, top: rect.top - box.top, left });
+  };
+  const hold = () => clearTimeout(closeTimer.current);
+  const release = () => {
+    clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setTip((t) => (t?.state === "reverting" ? t : undefined)), TIP_CLOSE_MS);
+  };
+  const fixedWord = (target: EventTarget | null) => (target instanceof Element ? target.closest<HTMLElement>(".w.fixed") : null);
+
+  const revert = () => {
+    const current = tipRef.current;
+    if (!current) return;
+    setTip({ ...current, state: "reverting" });
+    // On success the words are replaced, which closes the tip.
+    onRevert(current.index).catch(() => setTip((t) => (t?.index === current.index ? { ...t, state: "failed" } : t)));
+  };
+
+  return {
+    tip,
+    tipProps: useMemo(() => ({ revert, hold, release }), [onRevert]),
+    onPointerOver: (e: React.PointerEvent) => {
+      if (e.buttons) return; // dragging a selection
+      const el = fixedWord(e.target);
+      if (el) open(el);
+    },
+    onPointerOut: (e: React.PointerEvent) => { if (fixedWord(e.target)) release(); },
+    onFocus: (e: React.FocusEvent) => { const el = fixedWord(e.target); if (el && el === e.target) open(el); },
+    onBlur: (e: React.FocusEvent) => {
+      if (!fixedWord(e.target)) return;
+      if (e.relatedTarget instanceof Element && e.relatedTarget.closest(".correction-tip")) return;
+      release();
+    },
+  };
+}
 
 interface WordRange { first: number; last: number }
 

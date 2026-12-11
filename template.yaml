@@ -1,12 +1,16 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Audio enhancer - media bucket, tracks table, track API and export worker
+Description: Audio enhancer - media bucket, tracks table, track API, export and proofreading workers
 
 Parameters:
   Environment: { Type: String, Default: sandbox, AllowedPattern: '^[a-z0-9-]+$' }
   UserPoolId: { Type: String, Description: Cognito user pool that signs the API's access tokens }
   UserPoolClientId: { Type: String, Description: Cognito app client the web app signs in with }
   AllowedOrigins: { Type: CommaDelimitedList, Default: 'http://localhost:5173' }
+  ProofreadModel:
+    Type: String
+    Default: anthropic.claude-sonnet-5-5
+    Description: Claude model in Amazon Bedrock (bedrock-mantle model ID) that proofreads transcripts. The account needs access to it.
 
 Resources:
   MediaBucket:
@@ -55,7 +59,7 @@ Resources:
     Properties:
       CorsConfiguration:
         AllowOrigins: !Ref AllowedOrigins
-        AllowMethods: [GET, POST, PUT]
+        AllowMethods: [GET, POST, PUT, DELETE]
         AllowHeaders: [authorization, content-type]
       Auth:
         DefaultAuthorizer: Cognito
@@ -80,9 +84,11 @@ Resources:
           MEDIA_BUCKET: !Ref MediaBucket
           ENHANCEMENT_ENDPOINT: !Sub audio-enhancer-${Environment}
           EXPORT_FUNCTION: !Ref ExportFunction
+          PROOFREAD_FUNCTION: !Ref ProofreadFunction
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref TracksTable }
         - LambdaInvokePolicy: { FunctionName: !Ref ExportFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref ProofreadFunction }
         - S3CrudPolicy: { BucketName: !Ref MediaBucket }
         - Statement:
             - Effect: Allow
@@ -101,6 +107,9 @@ Resources:
         EnhanceTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/enhance' } }
         SaveEdits: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/tracks/{trackId}/edits' } }
         ExportTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/export' } }
+        Proofread: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/proofread' } }
+        RevertProofread: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/proofread' } }
+        RevertCorrections: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/proofread/revert' } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -143,6 +152,45 @@ Resources:
       DockerContext: ./api
       Dockerfile: export.Dockerfile
       DockerTag: v1
+
+  # Proofreads a transcript with Claude in Amazon Bedrock; the API invokes it asynchronously.
+  ProofreadFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: api/
+      Handler: src/proofread-lambda.handler
+      Runtime: nodejs22.x
+      Timeout: 900
+      MemorySize: 512
+      Environment:
+        Variables:
+          TRACKS_TABLE: !Ref TracksTable
+          MEDIA_BUCKET: !Ref MediaBucket
+          PROOFREAD_MODEL: !Ref ProofreadModel
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0 # a failed run is reported as FAILED and the user runs it again
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub '${MediaBucket.Arn}/transcripts/*'
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt TracksTable.Arn
+            # The Messages API endpoint of Claude in Amazon Bedrock (bedrock-mantle) authorizes calls with this
+            # one action. Its model resource ARNs are not documented well enough to pin reliably, so the resource
+            # is '*'; the role can do nothing else in Bedrock.
+            - Effect: Allow
+              Action: bedrock-mantle:CreateInference
+              Resource: '*'
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        EntryPoints: [src/proofread-lambda.ts]
+        Format: esm
+        OutExtension: ['.js=.mjs']
+        Banner: ['js=import { createRequire } from "node:module"; const require = createRequire(import.meta.url);']
+        Target: es2022
 
 Outputs:
   ApiUrl: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com' }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
-import { handle, type Deps, type ExportJob, type HttpEvent, type Track, type TranscribeJobStatus } from "../src/app.js";
+import { handle, type Deps, type ExportJob, type HttpEvent, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
 import { cutsDigest } from "../src/edits.js";
 
 function world() {
@@ -12,6 +12,7 @@ function world() {
   const jobs = new Map<string, TranscribeJobStatus>();
   const transcribed: { jobName: string; mediaKey: string; outputKey: string; maxSpeakers: number }[] = [];
   const exported: ExportJob[] = [];
+  const proofreads: ProofreadJob[] = [];
   let ids = 0;
   const deps: Deps = {
     tracks: {
@@ -26,11 +27,11 @@ function world() {
     },
     storage: {
       async presignUpload(key, contentType) { return { url: "https://upload.example", fields: { key, "Content-Type": contentType } }; },
-      async exists(key) { return objects.has(key); },
+      async exists(key) { return objects.has(key) || json.has(key); },
       async presignDownload(key, filename) { return `https://download.example/${key}?name=${filename}`; },
       async presignInline(key) { return `https://inline.example/${key}`; },
-      async getJson(key) { return json.get(key); },
-      async putJson(key, value) { json.set(key, value); },
+      async getJson(key) { return structuredClone(json.get(key)); },
+      async putJson(key, value) { json.set(key, structuredClone(value)); },
     },
     transcriber: {
       async start(jobName, mediaKey, outputKey, maxSpeakers) { transcribed.push({ jobName, mediaKey, outputKey, maxSpeakers }); jobs.set(jobName, "IN_PROGRESS"); },
@@ -42,6 +43,9 @@ function world() {
     exporter: {
       async start(job) { exported.push(job); },
     },
+    proofreader: {
+      async start(job) { proofreads.push(job); },
+    },
     newId: () => `track-${++ids}`,
     now: () => "2026-01-01T00:00:00.000Z",
   };
@@ -52,7 +56,7 @@ function world() {
     const result = await handle(deps, event);
     return { status: result.statusCode, body: JSON.parse(result.body) };
   };
-  return { call, deps, objects, started, transcribed, json, jobs, exported, tracks };
+  return { call, deps, objects, started, transcribed, json, jobs, exported, proofreads, tracks };
 }
 const upload = { filename: "my episode.m4a", contentType: "audio/mp4" };
 
@@ -155,6 +159,7 @@ test("transcribe starts once, then refreshes to READY with a fetchable words fil
   assert.equal(done.body.track.transcriptStatus, "READY");
   assert.equal(done.body.track.transcriptUrl, "https://inline.example/transcripts/alice/track-1/words.json");
   assert.deepEqual(json.get("transcripts/alice/track-1/words.json"), normalizeTranscript(providerOutput));
+  assert.deepEqual(json.get("transcripts/alice/track-1/words.raw.json"), normalizeTranscript(providerOutput), "the untouched words are kept");
 
   assert.equal((await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 202);
   assert.equal(transcribed.length, 2, "re-running after READY starts a new job");
@@ -365,4 +370,169 @@ test("export: another user cannot export or see a track", async () => {
   assert.equal((await call("bob", exportRoute, { trackId: "track-1", body: { format: "mp3" } })).status, 404);
   assert.equal((await call(undefined, exportRoute, { trackId: "track-1", body: { format: "mp3" } })).status, 401);
   assert.equal(exported.length, 0);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Proofreading
+
+const proofreadRoute = "POST /tracks/{trackId}/proofread";
+const revertAllRoute = "DELETE /tracks/{trackId}/proofread";
+const revertRoute = "POST /tracks/{trackId}/proofread/revert";
+const wordsKey = "transcripts/alice/track-1/words.json";
+const rawKey = "transcripts/alice/track-1/words.raw.json";
+
+/** A track whose transcription has just completed (not yet noticed by a poll). */
+async function transcribed() {
+  const w = await uploaded();
+  await w.call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" });
+  w.json.set("transcripts/alice/track-1/provider.json", providerOutput);
+  w.jobs.set(w.transcribed[0]!.jobName, "COMPLETED");
+  return w;
+}
+const get = async (w: { call: ReturnType<typeof world>["call"] }) => (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+
+/** What the worker would leave behind: words.json with "world." corrected to "word." and DONE. */
+async function proofreadDone(w: Awaited<ReturnType<typeof transcribed>>) {
+  await get(w);
+  const words = normalizeTranscript(providerOutput).words;
+  words[1] = { ...words[1]!, text: "word.", original: "world." };
+  words[3] = { ...words[3]!, text: "their", original: "there" };
+  w.json.set(wordsKey, { words });
+  const track = w.tracks.get("alice/track-1")!;
+  w.tracks.set("alice/track-1", { ...track, proofreadStatus: "DONE", proofreadCorrections: 2, transcriptRevision: (track.transcriptRevision ?? 0) + 1 });
+}
+
+test("proofread: starts automatically when the transcript becomes READY", async () => {
+  const w = await transcribed();
+  const before = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  assert.equal(before.transcriptStatus, "READY");
+  assert.equal(before.proofreadStatus, "RUNNING");
+  assert.equal(before.corrections, 0);
+  assert.equal(before.transcriptRevision, 1);
+  assert.equal(before.proofreadJob, undefined, "the job id is not shown");
+  assert.equal(w.proofreads.length, 1);
+  assert.deepEqual(w.proofreads[0], { userId: "alice", trackId: "track-1", jobId: w.tracks.get("alice/track-1")!.proofreadJob });
+  await get(w);
+  assert.equal(w.proofreads.length, 1, "later polls do not start another");
+});
+
+test("proofread: if the worker cannot be invoked the transcript is still READY and proofreading is FAILED", async () => {
+  const w = await transcribed();
+  w.deps.proofreader.start = async () => { throw new Error("throttled"); };
+  const track = await get(w);
+  assert.equal(track.transcriptStatus, "READY");
+  assert.equal(track.transcriptUrl, "https://inline.example/transcripts/alice/track-1/words.json");
+  assert.equal(track.proofreadStatus, "FAILED");
+  // An explicit retry that also cannot invoke says so.
+  assert.equal((await w.call("alice", proofreadRoute, { trackId: "track-1" })).status, 503);
+  w.deps.proofreader.start = async (job) => { w.proofreads.push(job); };
+  const retried = await w.call("alice", proofreadRoute, { trackId: "track-1" });
+  assert.equal(retried.status, 202);
+  assert.equal(retried.body.track.proofreadStatus, "RUNNING");
+});
+
+test("proofread: needs a READY transcript, and does not start twice while running", async () => {
+  const w = await uploaded();
+  assert.equal((await w.call("alice", proofreadRoute, { trackId: "track-1" })).status, 409);
+  assert.equal((await w.call("alice", revertAllRoute, { trackId: "track-1" })).status, 409);
+  const t = await transcribed();
+  const running = await t.call("alice", proofreadRoute, { trackId: "track-1" }); // the request itself notices the transcript is done
+  assert.equal(running.status, 202);
+  assert.equal(running.body.track.proofreadStatus, "RUNNING");
+  assert.equal(t.proofreads.length, 1, "the automatic start only");
+  assert.equal((await t.call("alice", proofreadRoute, { trackId: "track-1" })).status, 202);
+  assert.equal(t.proofreads.length, 1);
+});
+
+test("proofread: running again after DONE starts a new job, keeping the untouched words", async () => {
+  const w = await transcribed();
+  await proofreadDone(w);
+  const done = await get(w);
+  assert.equal(done.proofreadStatus, "DONE");
+  assert.equal(done.corrections, 2);
+  const again = await w.call("alice", proofreadRoute, { trackId: "track-1" });
+  assert.equal(again.body.track.proofreadStatus, "RUNNING");
+  assert.equal(w.proofreads.length, 2);
+  assert.notEqual(w.proofreads[0]!.jobId, w.proofreads[1]!.jobId);
+  assert.deepEqual(w.json.get(rawKey), normalizeTranscript(providerOutput));
+});
+
+test("proofread: tracks transcribed before proofreading existed get their words kept as the untouched copy first", async () => {
+  const w = await transcribed();
+  await get(w);
+  w.json.delete(rawKey);
+  const track = w.tracks.get("alice/track-1")!;
+  w.tracks.set("alice/track-1", { ...track, proofreadStatus: undefined });
+  assert.equal((await get(w)).proofreadStatus, "NONE");
+  await w.call("alice", proofreadRoute, { trackId: "track-1" });
+  assert.deepEqual(w.json.get(rawKey), normalizeTranscript(providerOutput));
+});
+
+test("proofread: one RUNNING for more than 20 minutes is reported and stored as FAILED, and can be run again", async () => {
+  const w = await transcribed();
+  await get(w);
+  w.deps.now = () => "2026-01-01T00:19:59.000Z";
+  assert.equal((await get(w)).proofreadStatus, "RUNNING");
+  w.deps.now = () => "2026-01-01T00:20:01.000Z";
+  assert.equal((await get(w)).proofreadStatus, "FAILED");
+  assert.equal(w.tracks.get("alice/track-1")?.proofreadStatus, "FAILED");
+  w.deps.now = () => "2026-01-01T02:00:00.000Z";
+  assert.equal((await w.call("alice", proofreadRoute, { trackId: "track-1" })).body.track.proofreadStatus, "RUNNING");
+  assert.equal(w.proofreads.length, 2);
+});
+
+test("proofread: revert all puts the untouched words back and sets NONE", async () => {
+  const w = await transcribed();
+  await proofreadDone(w);
+  const revision = (await get(w)).transcriptRevision;
+  const reverted = await w.call("alice", revertAllRoute, { trackId: "track-1" });
+  assert.equal(reverted.status, 200);
+  assert.equal(reverted.body.track.proofreadStatus, "NONE");
+  assert.equal(reverted.body.track.corrections, 0);
+  assert.equal(reverted.body.track.transcriptRevision, revision + 1, "tells the web app to fetch the words again");
+  assert.deepEqual(w.json.get(wordsKey), normalizeTranscript(providerOutput));
+  // Reverting while a run is in progress cancels it: the worker's job is no longer RUNNING.
+  await w.call("alice", proofreadRoute, { trackId: "track-1" });
+  await w.call("alice", revertAllRoute, { trackId: "track-1" });
+  assert.equal(w.tracks.get("alice/track-1")?.proofreadStatus, "NONE");
+});
+
+test("proofread: reverting single corrections restores Transcribe's text and keeps the indices", async () => {
+  const w = await transcribed();
+  assert.equal((await w.call("alice", revertRoute, { trackId: "track-1", body: { indices: [1] } })).status, 409, "nothing to revert while running");
+  await proofreadDone(w);
+  const revision = (await get(w)).transcriptRevision;
+  const result = await w.call("alice", revertRoute, { trackId: "track-1", body: { indices: [1, 2] } }); // word 2 was never corrected
+  assert.equal(result.status, 200);
+  assert.equal(result.body.track.corrections, 1);
+  assert.equal(result.body.track.transcriptRevision, revision + 1);
+  const words = (w.json.get(wordsKey) as { words: { text: string; original?: string }[] }).words;
+  assert.equal(words.length, 4);
+  assert.deepEqual(words.map((x) => x.text), ["Hello,", "world.", "Hi", "their"]);
+  assert.equal(words[1]!.original, undefined);
+  assert.equal(words[3]!.original, "there");
+  const again = await w.call("alice", revertRoute, { trackId: "track-1", body: { indices: [1] } });
+  assert.equal(again.status, 200, "reverting again changes nothing");
+  assert.equal(again.body.track.transcriptRevision, revision + 1);
+});
+
+test("proofread: invalid revert requests are rejected and change nothing", async () => {
+  const w = await transcribed();
+  await proofreadDone(w);
+  const before = structuredClone(w.json.get(wordsKey));
+  for (const body of [undefined, {}, { indices: [] }, { indices: "1" }, { indices: [4] }, { indices: [-1] }, { indices: [1.5] }, { indices: ["1"] }]) {
+    assert.equal((await w.call("alice", revertRoute, { trackId: "track-1", body })).status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(w.json.get(wordsKey), before);
+});
+
+test("proofread: another user cannot start, revert or see it", async () => {
+  const w = await transcribed();
+  await proofreadDone(w);
+  for (const [route, body] of [[proofreadRoute, undefined], [revertAllRoute, undefined], [revertRoute, { indices: [1] }]] as const) {
+    assert.equal((await w.call("bob", route, { trackId: "track-1", body })).status, 404, route);
+    assert.equal((await w.call(undefined, route, { trackId: "track-1", body })).status, 401, route);
+  }
+  assert.equal(w.proofreads.length, 1);
+  assert.equal((await get(w)).corrections, 2);
 });

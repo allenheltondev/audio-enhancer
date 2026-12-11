@@ -1,27 +1,39 @@
 // An in-browser stand-in for the API and Cognito, for `npm run dev:mock`. State lives in memory
-// and resets on reload, except saved transcript edits, which are kept in sessionStorage. Enhancement, transcription and export finish after a short simulated delay;
-// a file whose name contains "fail" fails all three, to show the error states.
-import type { ApiClient, Cut, Track, Transcript } from "../api/types";
+// and resets on reload, except saved transcript edits, which are kept in sessionStorage. Enhancement,
+// transcription, proofreading and export finish after a short simulated delay; a file whose name
+// contains "fail" fails them, to show the error states. Proofreading corrects a few mistakes seeded
+// into the sample transcript (see mockProofread.ts).
+import type { ApiClient, Cut, Track, Word } from "../api/types";
 import { ApiError, contentTypeOf } from "../api/types";
 import { cutsDigest, deletedFromCuts, toEditedTime } from "../transcript/cuts";
 import type { Auth, User } from "../auth/types";
 import enhancedUrl from "./sample-enhanced.mp3";
 import originalUrl from "./sample-original.mp3";
+import { mockProofread, withTranscribeMistakes } from "./mockProofread";
 import sampleTranscript from "./sample-transcript.json";
 
 const ENHANCE_MS = 9000;
 const TRANSCRIBE_MS = 6000;
 const EXPORT_MS = 5000;
+const PROOFREAD_MS = 9000;
 const TRANSCRIPT_URL = "mock://sample-transcript";
 const cutsKey = (trackId: string) => `mock.cuts.${trackId}`;
 /** Set this sessionStorage key to make saving edits fail, to see the error state. */
 const FAIL_SAVES_KEY = "mock.failSaves";
+/** Set this sessionStorage key to make proofreading fail. */
+const FAIL_PROOFREAD_KEY = "mock.failProofread";
+/** What the mock's Transcribe "heard" for every recording. */
+const RAW_WORDS: readonly Word[] = withTranscribeMistakes(sampleTranscript.words);
+const corrections = (words: readonly Word[]) => words.filter((w) => w.original !== undefined).length;
 
 interface MockTrack extends Track {
   /** When a simulated job finishes (epoch ms). */
   enhanceDoneAt?: number;
   transcribeDoneAt?: number;
   exportDoneAt?: number;
+  proofreadDoneAt?: number;
+  /** The transcript's current words (words.json), once there is a transcript. */
+  words?: Word[];
   /** Audio to use for both sources: an uploaded file's blob URL, or the bundled sample. */
   uploadedUrl?: string;
 }
@@ -30,10 +42,12 @@ const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString(
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function seed(): MockTrack[] {
-  const base = { contentType: "audio/wav", rawUrl: originalUrl, cuts: [] };
+  const base = { contentType: "audio/wav", rawUrl: originalUrl, cuts: [], proofreadStatus: "NONE" as const, corrections: 0, transcriptRevision: 0 };
+  const proofread = mockProofread(RAW_WORDS);
   return [
     { ...base, trackId: "t-episode-12", filename: "Episode 12 - Studio at home.wav", status: "ENHANCED", createdAt: minutesAgo(48),
-      enhancedUrl, transcriptStatus: "READY", transcriptUrl: TRANSCRIPT_URL },
+      enhancedUrl, transcriptStatus: "READY", transcriptUrl: TRANSCRIPT_URL,
+      words: proofread, proofreadStatus: "DONE", corrections: corrections(proofread), transcriptRevision: 2 },
     { ...base, trackId: "t-interview", filename: "Interview raw take.wav", status: "UPLOADING", createdAt: minutesAgo(60 * 26),
       transcriptStatus: "NONE" },
     { ...base, trackId: "t-voiceover", filename: "Voiceover draft 3.m4a", contentType: "audio/x-m4a", status: "ENHANCING",
@@ -64,20 +78,31 @@ export function createMockApi(): ApiClient {
     }
     if (track.transcriptStatus === "TRANSCRIBING" && track.transcribeDoneAt! <= Date.now()) {
       track.transcriptStatus = fails ? "FAILED" : "READY";
-      if (!fails) track.transcriptUrl = TRANSCRIPT_URL;
+      if (!fails) {
+        // Like the API: the words become available and proofreading starts by itself.
+        Object.assign(track, { transcriptUrl: TRANSCRIPT_URL, words: structuredClone(RAW_WORDS) as Word[], corrections: 0,
+          transcriptRevision: track.transcriptRevision + 1, proofreadStatus: "RUNNING", proofreadDoneAt: Date.now() + PROOFREAD_MS });
+      }
+    }
+    if (track.proofreadStatus === "RUNNING" && track.proofreadDoneAt! <= Date.now()) {
+      if (sessionStorage.getItem(FAIL_PROOFREAD_KEY)) track.proofreadStatus = "FAILED";
+      else {
+        const words = mockProofread(RAW_WORDS);
+        Object.assign(track, { words, proofreadStatus: "DONE", corrections: corrections(words), transcriptRevision: track.transcriptRevision + 1 });
+      }
     }
     if (track.export?.status === "RUNNING" && track.exportDoneAt! <= Date.now()) {
       track.export = fails ? { ...track.export, status: "FAILED" } : {
         ...track.export, status: "READY",
         audioUrl: track.export.source === "enhanced" ? track.enhancedUrl : track.rawUrl,
-        captionsUrl: track.transcriptStatus === "READY" ? sampleCaptionsUrl(track.cuts) : undefined,
+        captionsUrl: track.transcriptStatus === "READY" ? sampleCaptionsUrl(track.words ?? [], track.cuts) : undefined,
       };
     }
     return track;
   }
 
   const view = (track: MockTrack): Track => {
-    const { enhanceDoneAt: _e, transcribeDoneAt: _t, exportDoneAt: _x, uploadedUrl: _u, ...shown } = track;
+    const { enhanceDoneAt: _e, transcribeDoneAt: _t, exportDoneAt: _x, proofreadDoneAt: _p, uploadedUrl: _u, words: _w, ...shown } = track;
     return { ...shown, cuts: [...shown.cuts], export: shown.export && { ...shown.export } };
   };
 
@@ -96,6 +121,7 @@ export function createMockApi(): ApiClient {
       const track: MockTrack = {
         trackId: `t-upload-${nextId++}`, filename: file.name, contentType: contentTypeOf(file) ?? file.type,
         status: "UPLOADING", createdAt: new Date().toISOString(), transcriptStatus: "NONE", cuts: [],
+        proofreadStatus: "NONE", corrections: 0, transcriptRevision: 0,
       };
       tracks.push(track);
       // Pretend to upload at a rate that makes progress visible for small files too.
@@ -126,9 +152,10 @@ export function createMockApi(): ApiClient {
     },
     async getTranscript(track) {
       await wait(200);
-      if (track.transcriptUrl !== TRANSCRIPT_URL) throw new ApiError(404, "The transcript is not ready.");
+      const words = tracks.find((t) => t.trackId === track.trackId)?.words;
+      if (track.transcriptUrl !== TRANSCRIPT_URL || !words) throw new ApiError(404, "The transcript is not ready.");
       // Uploaded files get the sample's transcript too: there is no recognizer in mock mode.
-      return structuredClone(sampleTranscript) as Transcript;
+      return { words: structuredClone(words) };
     },
     async saveCuts(trackId, cuts) {
       await wait(300);
@@ -150,12 +177,42 @@ export function createMockApi(): ApiClient {
       track.exportDoneAt = Date.now() + EXPORT_MS;
       return view(track);
     },
+    async proofread(trackId) {
+      await wait(300);
+      const track = find(trackId);
+      if (track.transcriptStatus !== "READY") throw new ApiError(409, "The track has no transcript yet.");
+      if (track.proofreadStatus !== "RUNNING") Object.assign(track, { proofreadStatus: "RUNNING", proofreadDoneAt: Date.now() + PROOFREAD_MS });
+      return view(track);
+    },
+    async revertProofread(trackId) {
+      await wait(300);
+      const track = find(trackId);
+      if (track.transcriptStatus !== "READY") throw new ApiError(409, "The track has no transcript yet.");
+      Object.assign(track, { words: structuredClone(RAW_WORDS) as Word[], proofreadStatus: "NONE", corrections: 0,
+        transcriptRevision: track.transcriptRevision + 1 });
+      return view(track);
+    },
+    async revertCorrections(trackId, indices) {
+      await wait(300);
+      const track = find(trackId);
+      if (track.proofreadStatus !== "DONE" || !track.words) throw new ApiError(409, "There are no proofreading corrections to revert.");
+      const words = track.words;
+      if (!indices.length || indices.some((i) => !Number.isInteger(i) || i < 0 || i >= words.length)) throw new ApiError(400, "Invalid word index.");
+      let changed = false;
+      track.words = words.map((word, i) => {
+        if (!indices.includes(i) || word.original === undefined) return word;
+        changed = true;
+        const { original, ...rest } = word;
+        return { ...rest, text: original };
+      });
+      if (changed) Object.assign(track, { corrections: corrections(track.words), transcriptRevision: track.transcriptRevision + 1 });
+      return view(track);
+    },
   };
 }
 
-/** A small .srt of the sample transcript's kept words, eight to a cue (the real worker groups them more carefully). */
-function sampleCaptionsUrl(cuts: readonly Cut[]): string {
-  const words = (sampleTranscript as Transcript).words;
+/** A small .srt of the transcript's kept words, eight to a cue (the real worker groups them more carefully). */
+function sampleCaptionsUrl(words: readonly Word[], cuts: readonly Cut[]): string {
   const deleted = deletedFromCuts(words, cuts);
   const kept = words.filter((_, i) => !deleted.has(i));
   const time = (seconds: number) => new Date(Math.round(toEditedTime(cuts, seconds) * 1000)).toISOString().slice(11, 23).replace(".", ",");

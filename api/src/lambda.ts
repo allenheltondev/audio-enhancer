@@ -18,6 +18,7 @@ const TABLE = required("TRACKS_TABLE");
 const BUCKET = required("MEDIA_BUCKET");
 const ENDPOINT = required("ENHANCEMENT_ENDPOINT");
 const EXPORT_FUNCTION = required("EXPORT_FUNCTION");
+const PROOFREAD_FUNCTION = required("PROOFREAD_FUNCTION");
 const MAX_UPLOAD_BYTES = 1024 ** 3; // SageMaker async inference accepts payloads up to 1 GB
 const URL_SECONDS = 900;
 
@@ -105,6 +106,11 @@ const deps: Deps = {
   exporter: {
     async start(job) {
       await lambda.send(new InvokeCommand({ FunctionName: EXPORT_FUNCTION, InvocationType: "Event", Payload: JSON.stringify(job) }));
+    },
+  },
+  proofreader: {
+    async start(job) {
+      await lambda.send(new InvokeCommand({ FunctionName: PROOFREAD_FUNCTION, InvocationType: "Event", Payload: JSON.stringify(job) }));
     },
   },
   newId: randomUUID,

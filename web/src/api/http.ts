@@ -11,7 +11,11 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
     if (!response.ok) throw new ApiError(response.status, data?.message ?? `Request failed (${response.status}).`);
     return data as T;
   }
-  const track = (data: { track: Track }): Track => ({ ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE", cuts: data.track.cuts ?? [] });
+  const track = (data: { track: Track }): Track => ({
+    ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE", cuts: data.track.cuts ?? [],
+    proofreadStatus: data.track.proofreadStatus ?? "NONE", corrections: data.track.corrections ?? 0, transcriptRevision: data.track.transcriptRevision ?? 0,
+  });
+  const path = (trackId: string, rest = "") => `/tracks/${encodeURIComponent(trackId)}${rest}`;
 
   return {
     async listTracks() {
@@ -37,7 +41,7 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
     },
     async getTranscript(t) {
       if (!t.transcriptUrl) throw new ApiError(404, "The transcript is not ready.");
-      const response = await fetch(t.transcriptUrl);
+      const response = await fetch(t.transcriptUrl, { cache: "no-store" }); // the same object is rewritten by proofreading
       if (!response.ok) throw new ApiError(response.status, "Could not load the transcript.");
       return (await response.json()) as Transcript;
     },
@@ -46,6 +50,15 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
     },
     async startExport(trackId, options) {
       return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/export`, options));
+    },
+    async proofread(trackId) {
+      return track(await request("POST", path(trackId, "/proofread")));
+    },
+    async revertProofread(trackId) {
+      return track(await request("DELETE", path(trackId, "/proofread")));
+    },
+    async revertCorrections(trackId, indices) {
+      return track(await request("POST", path(trackId, "/proofread/revert"), { indices }));
     },
   };
 }

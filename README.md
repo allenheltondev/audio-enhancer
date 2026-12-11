@@ -7,11 +7,11 @@ echo and regenerate a fuller voice. The enhancement model is
 | Folder | What it is |
 |---|---|
 | `enhancement/` | The enhancer: a local CLI and the SageMaker container. Whole file in, whole file out. |
-| `api/` | A small Lambda API: upload a recording, start enhancement, poll, download; plus the export worker (`export.Dockerfile`). |
-| `template.yaml` | Bucket, tracks table, the API and the export worker (SAM). |
+| `api/` | A small Lambda API: upload a recording, start enhancement, poll, download; plus the export worker (`export.Dockerfile`) and the proofreading worker. |
+| `template.yaml` | Bucket, tracks table, the API and the export and proofreading workers (SAM). |
 | `enhancement/endpoint.yaml` | SageMaker async GPU endpoint that scales to zero when idle. |
 
-`web/` is a web app with a transcript-synced player, transcript editing and export of the edited audio.
+`web/` is a web app with a transcript-synced player, transcript editing, proofreading and export of the edited audio.
 
 ## 1. Hear it on your own recordings first
 
@@ -41,6 +41,11 @@ sam deploy --guided            # asks for your Cognito UserPoolId and UserPoolCl
 The endpoint costs nothing while idle, but the first job after idle waits several minutes for a
 GPU instance to start.
 
+Proofreading calls Claude in Amazon Bedrock. Before deploying, make sure the account has access to
+the model in the stack's `ProofreadModel` parameter (default `anthropic.claude-sonnet-5-5`) in the
+region you deploy to: see Amazon Bedrock's model access page in the console. Without it, transcripts
+still work; proofreading just reports FAILED.
+
 ## 3. API
 
 Every request needs `Authorization: <Cognito access token>`.
@@ -53,13 +58,18 @@ Every request needs `Authorization: <Cognito access token>`.
 | `GET /tracks/{trackId}` | Status (`UPLOADING`, `ENHANCING`, `ENHANCED`, `FAILED`), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts` and download links |
 | `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}]}` | Saves the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000); returns the track |
 | `POST /tracks/{trackId}/export` with `{"format": "mp3" \| "wav", "source"?: "enhanced" \| "raw"}` | Renders the saved edits to a file, with captions when there is a transcript; 202. `source` defaults to enhanced once the track is ENHANCED; 409 before the upload exists or for enhanced audio that does not. While one is running, returns it instead of starting another |
+| `POST /tracks/{trackId}/proofread` | Proofreads the transcript again, from Transcribe's words; 202. 409 until the transcript is READY. While one is running, returns it instead of starting another |
+| `DELETE /tracks/{trackId}/proofread` | Reverts all proofreading: the transcript goes back to Transcribe's words and `proofreadStatus` to `NONE`; returns the track |
+| `POST /tracks/{trackId}/proofread/revert` with `{"indices": [n, ...]}` | Puts back what Transcribe heard for those corrected words (indices into the transcript's words, which do not change); returns the track. 409 unless proofreading is DONE |
 | `GET /tracks` | Your tracks |
 
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
 Stereo input is mixed to mono.
 
 Poll the same way for `transcriptStatus`; when it is `READY`, `transcriptUrl` is a JSON file
-`{"words": [{"text", "start", "end", "confidence", "speaker"?}]}` with times in seconds.
+`{"words": [{"text", "start", "end", "confidence", "speaker"?, "original"?}]}` with times in seconds.
+`original` is present only on words proofreading corrected (below). `transcriptRevision` changes each
+time the words are rewritten, so fetch them again when it does.
 Media objects expire after 90 days.
 
 `cuts` (`[]` when none) is what the transcript editor removed: ranges of the original audio, in
@@ -74,17 +84,51 @@ the edited audio. Poll until `READY` for the download links. It renders the cuts
 compare `cutsDigest` with the current cut list to tell whether it is out of date. One still `RUNNING`
 after 20 minutes is reported as `FAILED`.
 
+## Proofreading
+
+Amazon Transcribe gets most words right but mishears names, product and technical terms and words
+that sound alike, and may spell the same name several ways. When a transcript becomes `READY`, the API
+starts a proofreading worker (`api/src/proofread*.ts`) that has Claude read the whole transcript and fix
+the words that do not fit the rest of it. `proofreadStatus` is `NONE`, `RUNNING`, `DONE` or `FAILED`
+(one still `RUNNING` after 20 minutes is reported as `FAILED`), and `corrections` counts the words it changed.
+
+It runs in two passes. The first reads the whole transcript (in parts of 30,000 words for very long
+ones) and writes a glossary of names and terms as they should be spelled, with the variants heard,
+plus a one-or-two-sentence summary. The second proofreads 300 words at a time, each with the glossary,
+the summary and 80 words of read-only context on either side, and asks only for corrections, as
+structured output. Four requests run at once; a part that still fails after retries is left as
+Transcribe had it, and the run fails only if the glossary or every part fails.
+
+The editor cuts audio by word timings, so corrections are checked in code before they are used: a
+correction may change a word's text, or join up to 4 neighbouring words of one speaker into one word
+("air table" -> "Airtable", which spans both words' times), never add, drop or reorder words. Anything
+else the model proposes is dropped and the Transcribe text stands. Each changed word keeps what
+Transcribe heard in `original`. Transcribe's words are kept untouched in `words.raw.json`, so running
+again always starts from them, and reverting (all, or one word at a time) restores them.
+
+The model is the stack's `ProofreadModel` parameter (default `anthropic.claude-sonnet-5-5`, on the
+`bedrock-mantle` Messages API endpoint, signed with the worker's IAM role). Cost grows with transcript
+length: the glossary pass reads the transcript once, the second pass reads it about 1.5 times more
+(the context overlaps) plus the glossary for every 300 words (cached after the first request), and the
+model's reasoning is billed as output. Expect very roughly 100,000-200,000 tokens for an hour of speech; see
+Bedrock's pricing for the model you choose. Change the effort or model in `api/src/proofread-lambda.ts`
+and the template to trade quality for cost.
+
 ## Run the web app
 
 `web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript
 following along. Delete words in the transcript (select them, then Delete) to cut them from playback;
-deleted words stay visible struck through and can be restored, and edits save automatically. Export
-renders the edits to an MP3 or WAV with captions. Try it without AWS first, against an in-browser fake API with sample audio:
+deleted words stay visible struck through and can be restored, and edits save automatically. Words
+proofreading corrected are underlined; hover or focus one to see what Transcribe heard and revert it.
+Export renders the edits to an MP3 or WAV with captions. Try it without AWS first, against an in-browser fake API with sample audio:
 
 ```powershell
 cd web; npm install
 npm run dev:mock               # http://localhost:5173
 ```
+
+In mock mode the sample transcript comes back with a few seeded Transcribe mistakes ("micro phone",
+"quite room") that a simulated proofreading run fixes a few seconds later.
 
 Against your deployment, copy `web/.env.example` to `web/.env.local` and fill in the stack's
 `ApiUrl`, your Cognito hosted UI domain and app client id, then `npm run dev`. The app client must
@@ -96,6 +140,6 @@ site to `web/dist`; add its origin to `AllowedOrigins` and to the app client's U
 ## Tests
 
 ```powershell
-cd api; npm install; npm run verify            # API logic, captions, and rendering (runs ffmpeg if installed)
+cd api; npm install; npm run verify            # API logic, proofreading (with a fake model), captions, and rendering (runs ffmpeg if installed)
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```

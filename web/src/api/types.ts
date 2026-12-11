@@ -2,6 +2,7 @@
 
 export type TrackStatus = "UPLOADING" | "ENHANCING" | "ENHANCED" | "FAILED";
 export type TranscriptStatus = "NONE" | "TRANSCRIBING" | "READY" | "FAILED";
+export type ProofreadStatus = "NONE" | "RUNNING" | "DONE" | "FAILED";
 
 export interface TrackSummary {
   trackId: string;
@@ -22,6 +23,12 @@ export interface Track extends TrackSummary {
   cuts: Cut[];
   /** The latest export of the edited audio, if any. */
   export?: TrackExport;
+  /** Proofreading of the transcript, which starts by itself once the transcript is READY. */
+  proofreadStatus: ProofreadStatus;
+  /** Words the proofreading changed (and that are not reverted). */
+  corrections: number;
+  /** Changes whenever the transcript's words are rewritten (proofreading finished, reverts): fetch them again. */
+  transcriptRevision: number;
 }
 
 export type ExportFormat = "mp3" | "wav";
@@ -52,6 +59,8 @@ export interface Word {
   end: number;
   confidence?: number;
   speaker?: string;
+  /** Present only on words proofreading corrected: what Transcribe heard (a merged word's texts joined by spaces). */
+  original?: string;
 }
 
 export interface Transcript {
@@ -70,6 +79,12 @@ export interface ApiClient {
   saveCuts(trackId: string, cuts: Cut[]): Promise<Track>;
   /** Starts rendering the saved edits to a file. The source defaults to the enhanced audio when there is some. */
   startExport(trackId: string, options: { format: ExportFormat; source?: ExportSource }): Promise<Track>;
+  /** Proofreads the transcript again, from Transcribe's words. */
+  proofread(trackId: string): Promise<Track>;
+  /** Undoes all proofreading: the transcript goes back to Transcribe's words. */
+  revertProofread(trackId: string): Promise<Track>;
+  /** Puts back what Transcribe heard for the given corrected words. Word indices do not change. */
+  revertCorrections(trackId: string, indices: number[]): Promise<Track>;
 }
 
 export class ApiError extends Error {

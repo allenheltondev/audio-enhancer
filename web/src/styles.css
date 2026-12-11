@@ -25,6 +25,7 @@
   --speaker-1: #2f6f8f;
   --speaker-2: #6d5a9e;
   --speaker-3: #4f7a3a;
+  --fixed: #3f7f6a;
   --shadow: 0 1px 2px rgb(40 30 20 / 0.05), 0 4px 16px rgb(40 30 20 / 0.06);
   --radius: 12px;
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -59,6 +60,7 @@
     --speaker-1: #6fb3d4;
     --speaker-2: #a996df;
     --speaker-3: #93c07a;
+    --fixed: #7cc3a9;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 6px 20px rgb(0 0 0 / 0.25);
   }
 }
@@ -215,6 +217,14 @@ a.track-row:hover { background: var(--surface-2); }
 .job-state.done > svg { color: var(--ok); }
 .job-state.failed { color: var(--danger); }
 .job-error { margin: 0; color: var(--danger); font-size: 13px; }
+/* Proofreading, under a ready transcript: a quieter second line in the same card. */
+.proofread { align-self: stretch; display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid var(--border); }
+.proofread .job-state { font-size: 13.5px; }
+.proofread .job-state > svg { color: var(--fixed); }
+.proofread .job-state.working > svg { color: var(--warn); }
+.proofread .job-state.failed > svg { color: var(--danger); }
+.proofread-actions { display: flex; gap: 16px; padding-left: 24px; font-size: 13.5px; }
+.link-button:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
 
 /* ---------- Export ---------- */
 .export-panel {
@@ -249,6 +259,12 @@ a.track-row:hover { background: var(--surface-2); }
 }
 .w:hover { background: var(--surface-2); }
 .w.unsure { text-decoration: underline dotted color-mix(in srgb, var(--muted) 70%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 0.22em; }
+/* Corrected by proofreading: a thin solid underline, unlike the dotted low-confidence one. */
+.w.fixed {
+  text-decoration: underline solid color-mix(in srgb, var(--fixed) 75%, transparent);
+  text-decoration-thickness: 1.5px; text-underline-offset: 0.22em;
+}
+.w.fixed:focus-visible { outline-offset: 1px; }
 .w.active, .w.active:hover { background: var(--highlight); color: var(--highlight-text); transition-duration: 0.06s; }
 .w.cut {
   color: var(--muted); opacity: 0.75;
@@ -272,6 +288,25 @@ a.track-row:hover { background: var(--surface-2); }
   border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer;
 }
 .selection-tools button:hover { background: color-mix(in srgb, var(--bg) 16%, transparent); }
+
+/* What Transcribe heard for a corrected word, above it. Sits in the text flow (for Tab order) but out of layout. */
+.correction-tip {
+  position: absolute; z-index: 11; transform: translate(-50%, calc(-100% - 8px));
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 3px 3px 12px;
+  background: var(--text); color: var(--bg); border-radius: 10px; box-shadow: var(--shadow);
+  font: 500 13px/1.3 var(--sans); white-space: nowrap; user-select: none; text-decoration: none;
+  animation: pop 0.12s ease-out;
+}
+.correction-heard { display: inline-flex; align-items: center; gap: 6px; opacity: 0.85; }
+.correction-heard q { font-weight: 650; opacity: 1; }
+.correction-heard.failed { color: color-mix(in srgb, var(--danger) 55%, var(--bg)); opacity: 1; }
+.correction-tip button {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; margin-left: 6px; padding: 0 10px;
+  border: 0; border-radius: 7px; background: color-mix(in srgb, var(--bg) 12%, transparent); color: inherit;
+  font-weight: 600; cursor: pointer;
+}
+.correction-tip button:hover:not(:disabled) { background: color-mix(in srgb, var(--bg) 22%, transparent); }
+.correction-tip button:disabled { cursor: default; opacity: 0.8; }
 
 /* Undo/redo, filler removal and the save state, kept in reach while scrolling the transcript. */
 .edit-bar {

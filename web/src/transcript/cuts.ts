@@ -38,6 +38,15 @@ export function deletedFromCuts(words: readonly Word[], cuts: readonly Cut[]): S
   return deleted;
 }
 
+/**
+ * The same deletions on a new version of the transcript (after proofreading or a revert), carried
+ * over by time: word indices change when proofreading merges words, times do not. A merged word is
+ * deleted if all of the words it was made from were deleted.
+ */
+export function remapDeleted(from: readonly Word[], to: readonly Word[], deleted: ReadonlySet<number>): Set<number> {
+  return deletedFromCuts(to, cutsFromDeleted(from, deleted));
+}
+
 /** Where playback should be at `time`: `time` itself, or the end of the cut it falls in. */
 export function nextPlayableTime(cuts: readonly Cut[], time: number): number {
   for (const cut of cuts) {

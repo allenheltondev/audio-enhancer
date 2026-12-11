@@ -1,6 +1,14 @@
 // Turns an Amazon Transcribe result into the word list the editor works with.
 
-export interface Word { text: string; start: number; end: number; confidence: number; speaker?: string }
+export interface Word {
+  text: string;
+  start: number;
+  end: number;
+  confidence: number;
+  speaker?: string;
+  /** Set only on words proofreading changed: what Transcribe heard (a merged word's texts joined by spaces). */
+  original?: string;
+}
 export interface Transcript { words: Word[] }
 
 interface TranscribeItem {

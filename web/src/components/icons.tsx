@@ -56,3 +56,6 @@ export const RestoreIcon = ({ size = 16 }: Props) => (
 export const DownloadIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14" /></svg>
 );
+export const PenIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></svg>
+);

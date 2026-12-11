@@ -49,6 +49,11 @@ jobs:
         working-directory: api
         run: npm ci
 
+      - name: Install esbuild on PATH
+        # sam build did not find the esbuild in api/node_modules, so it goes on PATH (as Booked does), at the
+        # version api/ already pins.
+        run: npm install -g "esbuild@$(node -p "require('./api/node_modules/esbuild/package.json').version")"
+
       - name: Set up Python (for SAM CLI)
         uses: actions/setup-python@v7
         with:

@@ -90,13 +90,18 @@ jobs:
 
       - name: Diagnose failed deploy
         if: ${{ failure() }}
+        # Covers the app stack and the companion stack SAM creates for the export image's ECR repository
+        # (<stack>-<hash>-CompanionStack), which is created first and can fail before the app stack exists.
         run: |
-          echo "Deploy failed. CloudFormation diagnostics for ${{ env.STACK_NAME }}."
-          aws cloudformation describe-stack-events \
-            --stack-name "${{ env.STACK_NAME }}" \
-            --region "${{ env.AWS_REGION }}" \
-            --query "StackEvents[:50].[Timestamp,LogicalResourceId,ResourceType,ResourceStatus,ResourceStatusReason]" \
-            --output table || true
+          STACKS=$(aws cloudformation list-stacks --region "${{ env.AWS_REGION }}" \
+            --query "StackSummaries[?starts_with(StackName, '${{ env.STACK_NAME }}') && StackStatus != 'DELETE_COMPLETE'].StackName" \
+            --output text || true)
+          for STACK in $STACKS; do
+            echo "==== $STACK: failed events ===="
+            aws cloudformation describe-stack-events --stack-name "$STACK" --region "${{ env.AWS_REGION }}" \
+              --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[Timestamp,LogicalResourceId,ResourceType,ResourceStatus,ResourceStatusReason]" \
+              --output text | head -40 || true
+          done
 
       - name: Read stack outputs
         id: outputs

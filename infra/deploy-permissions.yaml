@@ -58,6 +58,8 @@ Resources:
               - sagemaker:UpdateEndpoint
               - sagemaker:DeleteEndpoint
               - sagemaker:DescribeEndpoint
+              # Application Auto Scaling checks this before it will register the endpoint for scaling.
+              - sagemaker:UpdateEndpointWeightsAndCapacities
               - sagemaker:AddTags
               - sagemaker:ListTags
             Resource: !Sub arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:*/audio-enhancer-*

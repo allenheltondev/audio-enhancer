@@ -55,6 +55,23 @@ Every request needs `Authorization: <Cognito access token>`.
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
 Stereo input is mixed to mono.
 
+## Run the web app
+
+`web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript
+following along. Try it without AWS first, against an in-browser fake API with sample audio:
+
+```powershell
+cd web; npm install
+npm run dev:mock               # http://localhost:5173
+```
+
+Against your deployment, copy `web/.env.example` to `web/.env.local` and fill in the stack's
+`ApiUrl`, your Cognito hosted UI domain and app client id, then `npm run dev`. The app client must
+be public (no secret), allow the authorization code grant with the `openid` and `email` scopes, and
+list `http://localhost:5173/` as both a callback and a sign-out URL. `npm run build` writes a static
+site to `web/dist`; add its origin to `AllowedOrigins` and to the app client's URLs.
+`cd web; npm run verify` typechecks, runs the unit tests and builds.
+
 ## Tests
 
 ```powershell

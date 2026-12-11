@@ -1,0 +1,74 @@
+// Loads one track, polls it while a job is running and runs the Enhance / Transcribe actions.
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ApiClient, Track, Transcript } from "./types";
+
+const POLL_MS = 4000;
+export type Action = "enhance" | "transcribe";
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+export const isBusy = (track: Track | undefined) => track?.status === "ENHANCING" || track?.transcriptStatus === "TRANSCRIBING";
+
+export function useTrack(api: ApiClient, trackId: string) {
+  const [track, setTrack] = useState<Track>();
+  const [loadError, setLoadError] = useState<string>();
+  const [pending, setPending] = useState<Partial<Record<Action, boolean>>>({});
+  const [actionError, setActionError] = useState<Partial<Record<Action, string>>>({});
+
+  const reload = useCallback(async () => {
+    try {
+      setTrack(await api.getTrack(trackId));
+      setLoadError(undefined);
+    } catch (error) {
+      setLoadError(message(error));
+    }
+  }, [api, trackId]);
+
+  useEffect(() => { void reload(); }, [reload]);
+
+  // Poll while something is in progress. Background tabs skip a beat rather than poll.
+  const busy = isBusy(track);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(() => { if (!document.hidden) void reload(); }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [busy, reload]);
+
+  const run = useCallback(async (action: Action) => {
+    setPending((p) => ({ ...p, [action]: true }));
+    setActionError((e) => ({ ...e, [action]: undefined }));
+    try {
+      setTrack(await (action === "enhance" ? api.enhance(trackId) : api.transcribe(trackId)));
+    } catch (error) {
+      setActionError((e) => ({ ...e, [action]: message(error) }));
+    } finally {
+      setPending((p) => ({ ...p, [action]: false }));
+    }
+  }, [api, trackId]);
+
+  return { track, loadError, reload, run, pending, actionError };
+}
+
+/** Fetches the transcript once it is READY. Keyed on readiness, not the (rotating) presigned URL. */
+export function useTranscript(api: ApiClient, track: Track | undefined, refreshTrack: () => Promise<void>) {
+  const [transcript, setTranscript] = useState<Transcript>();
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const ready = track?.transcriptStatus === "READY" && !!track.transcriptUrl;
+  const trackRef = useRef(track);
+  trackRef.current = track;
+
+  useEffect(() => {
+    if (!ready) { setTranscript(undefined); return; }
+    let cancelled = false;
+    setError(undefined);
+    api.getTranscript(trackRef.current!)
+      .then((t) => { if (!cancelled) setTranscript(t); })
+      .catch((e: unknown) => { if (!cancelled) setError(message(e)); });
+    return () => { cancelled = true; };
+  }, [api, ready, attempt]);
+
+  // The URL may have expired: get a fresh one, then try again.
+  const retry = useCallback(() => { void refreshTrack().then(() => setAttempt((a) => a + 1)); }, [refreshTrack]);
+  return { transcript, error, retry };
+}
+

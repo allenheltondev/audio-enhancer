@@ -2,7 +2,9 @@ version = 0.1
 
 # The Cognito user pool comes from the shared rsc-core SSM parameter /readysetcloud/auth/user-pool-id, so there is
 # nothing to enter for it. Deploy rsc-core first. The stack creates its own app client on that pool.
-# `--config-env prod` is the production stack, deployed by .github/workflows/prod-deploy.yml.
+# `--config-env prod` is the production stack, deployed by .github/workflows/prod-deploy.yml, and `--config-env ci`
+# the staging one, deployed by .github/workflows/deploy.yml. Both are named audio-enhancer, as in Booked, so staging
+# and production are expected to be separate AWS accounts.
 [default.deploy.parameters]
 stack_name = "audio-enhancer-sandbox"
 resolve_s3 = true
@@ -21,4 +23,14 @@ region = "us-east-1"
 capabilities = "CAPABILITY_IAM"
 parameter_overrides = [
   "Environment=production",
+]
+
+[ci.deploy.parameters]
+stack_name = "audio-enhancer"
+resolve_s3 = true
+resolve_image_repos = true
+region = "us-east-1"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = [
+  "Environment=staging",
 ]

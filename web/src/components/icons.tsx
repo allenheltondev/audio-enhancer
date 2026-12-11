@@ -5,12 +5,6 @@ const svg = (size: number) => ({
   strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true,
 });
 
-export const Logo = ({ size = 22 }: Props) => (
-  <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
-    <rect width="32" height="32" rx="8" fill="var(--accent)" />
-    <path d="M8 18v-4M12 22V10M16 25V7M20 21v-10M24 18v-4" stroke="white" strokeWidth="2.4" strokeLinecap="round" />
-  </svg>
-);
 export const PlayIcon = ({ size = 20 }: Props) => (
   <svg {...svg(size)} fill="currentColor" stroke="none"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5Z" /></svg>
 );
@@ -37,9 +31,6 @@ export const AlertIcon = ({ size = 16 }: Props) => (
 );
 export const BackIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><path d="M15 5l-7 7 7 7" /></svg>
-);
-export const Spinner = ({ size = 16 }: Props) => (
-  <svg {...svg(size)} className="spinner"><path d="M12 3a9 9 0 1 0 9 9" /></svg>
 );
 export const UndoIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>

@@ -13,7 +13,8 @@
 // over to the new words by time, since merges change indices.
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Word } from "../api/types";
-import { AlertIcon, RestoreIcon, ScissorsIcon, Spinner } from "../components/icons";
+import { Button, Spinner } from "@readysetcloud/ui";
+import { AlertIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
 import { findWordIndex, formatTime, groupParagraphs, isLowConfidence, speakerLabels, type Paragraph } from "./timeline";
 
 interface Props {
@@ -136,9 +137,9 @@ export function TranscriptView({ words, activeIndex, playing, deleted, onWordCli
         </div>
       )}
       {detached && playing && (
-        <button className="follow-button" onClick={(e) => { e.stopPropagation(); follow(); }}>
+        <Button variant="secondary" size="sm" className="follow-button" onClick={(e) => { e.stopPropagation(); follow(); }}>
           Follow playback
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -153,7 +154,7 @@ const ParagraphView = memo(function ParagraphView({ paragraph, words, deleted, l
     const word = words[i]!;
     const cut = deleted.has(i);
     const fixed = word.original !== undefined;
-    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " fixed" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}`;
+    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " corrected" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}`;
     const title = cut ? "Deleted. Click to restore." : !fixed && isLowConfidence(word) ? "Low confidence" : undefined;
     spans.push(
       <span key={i} data-i={i} className={className} title={title} tabIndex={fixed ? 0 : undefined}
@@ -190,7 +191,7 @@ function CorrectionTip({ tip, original, revert, hold, release }: { tip: Tip; ori
         ? <span className="correction-heard failed"><AlertIcon size={14} /> Couldn't revert.</span>
         : <span className="correction-heard">Transcribe heard <q>{original}</q></span>}
       <button onClick={revert} disabled={tip.state === "reverting"}>
-        {tip.state === "reverting" ? <Spinner size={14} /> : <RestoreIcon size={14} />} {tip.state === "failed" ? "Retry" : "Revert"}
+        {tip.state === "reverting" ? <Spinner /> : <RestoreIcon size={14} />} {tip.state === "failed" ? "Retry" : "Revert"}
       </button>
     </span>
   );
@@ -225,7 +226,7 @@ function useCorrectionTips(container: React.RefObject<HTMLElement | null>, words
     clearTimeout(closeTimer.current);
     closeTimer.current = setTimeout(() => setTip((t) => (t?.state === "reverting" ? t : undefined)), TIP_CLOSE_MS);
   };
-  const fixedWord = (target: EventTarget | null) => (target instanceof Element ? target.closest<HTMLElement>(".w.fixed") : null);
+  const fixedWord = (target: EventTarget | null) => (target instanceof Element ? target.closest<HTMLElement>(".w.corrected") : null);
 
   const revert = () => {
     const current = tipRef.current;
@@ -386,7 +387,8 @@ function useFollowScroll(container: React.RefObject<HTMLElement | null>, activeI
     const el = container.current?.querySelector<HTMLElement>(`.w[data-i="${index}"]`);
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const top = document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0;
+    // The nav scrolls away; the edit bar sticks to the top of the window.
+    const top = Math.max(0, document.querySelector(".edit-bar")?.getBoundingClientRect().bottom ?? 0);
     const bottom = document.querySelector(".player-bar")?.getBoundingClientRect().top ?? window.innerHeight;
     const visible = rect.top >= top && rect.bottom <= bottom;
     if (userScrolled.current && !force) {

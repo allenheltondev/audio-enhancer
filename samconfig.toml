@@ -1,8 +1,8 @@
 version = 0.1
 
-# The Cognito user pool and app client come from the shared rsc-core SSM parameters
-# (/readysetcloud/auth/user-pool-id and /readysetcloud/auth/user-pool-client-id), so there is nothing to enter for them.
-# Deploy rsc-core first. Override the UserPoolId / UserPoolClientId parameters only to use a different SSM parameter.
+# The Cognito user pool comes from the shared rsc-core SSM parameter /readysetcloud/auth/user-pool-id, so there is
+# nothing to enter for it. Deploy rsc-core first. The stack creates its own app client on that pool.
+# `--config-env prod` is the production stack, deployed by .github/workflows/prod-deploy.yml.
 [default.deploy.parameters]
 stack_name = "audio-enhancer-sandbox"
 resolve_s3 = true
@@ -12,3 +12,13 @@ capabilities = "CAPABILITY_IAM"
 
 [default.build.parameters]
 cached = true
+
+[prod.deploy.parameters]
+stack_name = "audio-enhancer"
+resolve_s3 = true
+resolve_image_repos = true
+region = "us-east-1"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = [
+  "Environment=production",
+]

@@ -8,6 +8,7 @@ import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
 import { useEdits } from "../transcript/useEdits";
+import { ExportPanel } from "./ExportPanel";
 import { AlertIcon, BackIcon, CheckIcon, SparkleIcon, Spinner, TextIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
@@ -67,6 +68,11 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
               <EnhanceCard track={track} pending={!!pending.enhance} error={actionError.enhance} run={run} />
               <TranscribeCard track={track} pending={!!pending.transcribe} error={actionError.transcribe} run={run} />
             </div>
+
+            {track.rawUrl && (
+              <ExportPanel track={track} cuts={edits.cuts} saveState={edits.saveState}
+                pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)} />
+            )}
 
             {track.transcriptStatus === "READY" && (
               transcript.error ? (

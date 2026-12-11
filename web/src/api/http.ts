@@ -44,6 +44,9 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
     async saveCuts(trackId, cuts) {
       return track(await request("PUT", `/tracks/${encodeURIComponent(trackId)}/edits`, { cuts }));
     },
+    async startExport(trackId, options) {
+      return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/export`, options));
+    },
   };
 }
 

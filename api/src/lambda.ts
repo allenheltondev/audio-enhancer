@@ -3,6 +3,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { InvokeEndpointAsyncCommand, SageMakerRuntimeClient } from "@aws-sdk/client-sagemaker-runtime";
 import { TranscribeClient, GetTranscriptionJobCommand, StartTranscriptionJobCommand } from "@aws-sdk/client-transcribe";
+import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -16,6 +17,7 @@ function required(name: string): string {
 const TABLE = required("TRACKS_TABLE");
 const BUCKET = required("MEDIA_BUCKET");
 const ENDPOINT = required("ENHANCEMENT_ENDPOINT");
+const EXPORT_FUNCTION = required("EXPORT_FUNCTION");
 const MAX_UPLOAD_BYTES = 1024 ** 3; // SageMaker async inference accepts payloads up to 1 GB
 const URL_SECONDS = 900;
 
@@ -23,6 +25,7 @@ const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions
 const s3 = new S3Client({});
 const sagemaker = new SageMakerRuntimeClient({});
 const transcribe = new TranscribeClient({});
+const lambda = new LambdaClient({});
 
 function keyOf(location: string | undefined): string {
   const prefix = `s3://${BUCKET}/`;
@@ -97,6 +100,11 @@ const deps: Deps = {
       const result = await sagemaker.send(new InvokeEndpointAsyncCommand({ EndpointName: ENDPOINT,
         InputLocation: `s3://${BUCKET}/${rawKey}`, ContentType: contentType, InferenceId: trackId, InvocationTimeoutSeconds: 3600 }));
       return { enhancedKey: keyOf(result.OutputLocation), failureKey: keyOf(result.FailureLocation) };
+    },
+  },
+  exporter: {
+    async start(job) {
+      await lambda.send(new InvokeCommand({ FunctionName: EXPORT_FUNCTION, InvocationType: "Event", Payload: JSON.stringify(job) }));
     },
   },
   newId: randomUUID,

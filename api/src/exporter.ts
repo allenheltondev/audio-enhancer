@@ -1,0 +1,65 @@
+// The export worker: renders a track's edited audio (and captions, when it has a transcript), uploads
+// them and records the result on the track. AWS access goes through WorkerDeps, as in app.ts.
+
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { transcriptKey, type ExportJob, type ExportStatus, type Track, type TrackExport } from "./app.js";
+import { buildSrt } from "./captions.js";
+import { cutsDigest } from "./edits.js";
+import { renderFile } from "./render.js";
+import type { Word } from "./transcript.js";
+
+export interface WorkerDeps {
+  tracks: {
+    get(userId: string, trackId: string): Promise<Track | undefined>;
+    /** Writes the export only if the track's export is still this one; a newer one may have replaced it. */
+    finishExport(track: Track, result: TrackExport): Promise<void>;
+  };
+  storage: {
+    download(key: string, path: string): Promise<void>;
+    upload(key: string, path: string, contentType: string): Promise<void>;
+    getJson(key: string): Promise<unknown>;
+    putText(key: string, text: string, contentType: string): Promise<void>;
+  };
+}
+
+const CONTENT_TYPES = { mp3: "audio/mpeg", wav: "audio/wav" } as const;
+
+/** Runs one export. Returns the status it recorded, or undefined if the job was no longer current. */
+export async function runExport(deps: WorkerDeps, job: ExportJob, workDir = tmpdir()): Promise<ExportStatus | undefined> {
+  const track = await deps.tracks.get(job.userId, job.trackId);
+  const current = track?.export;
+  if (!track || current?.exportId !== job.exportId || current.status !== "RUNNING") return undefined;
+
+  const dir = await mkdtemp(join(workDir, "export-"));
+  try {
+    const sourceKey = current.source === "enhanced" ? track.enhancedKey : track.rawKey;
+    if (!sourceKey) throw new Error("The track has no enhanced audio.");
+    const cuts = track.cuts ?? [];
+    const input = join(dir, "input");
+    const output = join(dir, `output.${current.format}`);
+    await deps.storage.download(sourceKey, input);
+    await renderFile(input, output, cuts, current.format);
+    await deps.storage.upload(current.audioKey, output, CONTENT_TYPES[current.format]);
+
+    // READY means words.json has been written. (Asking S3 instead would need list access to the bucket.)
+    let captionsKey: string | undefined;
+    if (track.transcriptStatus === "READY") {
+      const words = ((await deps.storage.getJson(transcriptKey(track, "words.json"))) as { words?: Word[] } | undefined)?.words ?? [];
+      const srt = buildSrt(words, cuts);
+      if (srt) {
+        captionsKey = current.audioKey.replace(/\.[^.]+$/, ".srt");
+        await deps.storage.putText(captionsKey, srt, "application/x-subrip");
+      }
+    }
+    await deps.tracks.finishExport(track, { ...current, status: "READY", cutsDigest: cutsDigest(cuts), ...(captionsKey ? { captionsKey } : {}) });
+    return "READY";
+  } catch (error) {
+    console.error(error);
+    await deps.tracks.finishExport(track, { ...current, status: "FAILED" });
+    return "FAILED";
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

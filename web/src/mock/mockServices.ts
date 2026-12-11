@@ -1,8 +1,9 @@
 // An in-browser stand-in for the API and Cognito, for `npm run dev:mock`. State lives in memory
-// and resets on reload, except saved transcript edits, which are kept in sessionStorage. Enhancement and transcription finish after a short simulated delay;
-// a file whose name contains "fail" fails both, to show the error states.
+// and resets on reload, except saved transcript edits, which are kept in sessionStorage. Enhancement, transcription and export finish after a short simulated delay;
+// a file whose name contains "fail" fails all three, to show the error states.
 import type { ApiClient, Cut, Track, Transcript } from "../api/types";
 import { ApiError, contentTypeOf } from "../api/types";
+import { cutsDigest, deletedFromCuts, toEditedTime } from "../transcript/cuts";
 import type { Auth, User } from "../auth/types";
 import enhancedUrl from "./sample-enhanced.mp3";
 import originalUrl from "./sample-original.mp3";
@@ -10,6 +11,7 @@ import sampleTranscript from "./sample-transcript.json";
 
 const ENHANCE_MS = 9000;
 const TRANSCRIBE_MS = 6000;
+const EXPORT_MS = 5000;
 const TRANSCRIPT_URL = "mock://sample-transcript";
 const cutsKey = (trackId: string) => `mock.cuts.${trackId}`;
 /** Set this sessionStorage key to make saving edits fail, to see the error state. */
@@ -19,6 +21,7 @@ interface MockTrack extends Track {
   /** When a simulated job finishes (epoch ms). */
   enhanceDoneAt?: number;
   transcribeDoneAt?: number;
+  exportDoneAt?: number;
   /** Audio to use for both sources: an uploaded file's blob URL, or the bundled sample. */
   uploadedUrl?: string;
 }
@@ -63,12 +66,19 @@ export function createMockApi(): ApiClient {
       track.transcriptStatus = fails ? "FAILED" : "READY";
       if (!fails) track.transcriptUrl = TRANSCRIPT_URL;
     }
+    if (track.export?.status === "RUNNING" && track.exportDoneAt! <= Date.now()) {
+      track.export = fails ? { ...track.export, status: "FAILED" } : {
+        ...track.export, status: "READY",
+        audioUrl: track.export.source === "enhanced" ? track.enhancedUrl : track.rawUrl,
+        captionsUrl: track.transcriptStatus === "READY" ? sampleCaptionsUrl(track.cuts) : undefined,
+      };
+    }
     return track;
   }
 
   const view = (track: MockTrack): Track => {
-    const { enhanceDoneAt: _e, transcribeDoneAt: _t, uploadedUrl: _u, ...shown } = track;
-    return { ...shown, cuts: [...shown.cuts] };
+    const { enhanceDoneAt: _e, transcribeDoneAt: _t, exportDoneAt: _x, uploadedUrl: _u, ...shown } = track;
+    return { ...shown, cuts: [...shown.cuts], export: shown.export && { ...shown.export } };
   };
 
   return {
@@ -128,7 +138,33 @@ export function createMockApi(): ApiClient {
       sessionStorage.setItem(cutsKey(trackId), JSON.stringify(track.cuts));
       return view(track);
     },
+    async startExport(trackId, { format, source }) {
+      await wait(300);
+      const track = find(trackId);
+      if (track.export?.status === "RUNNING") return view(track);
+      if (!track.rawUrl) throw new ApiError(409, "The upload has not finished.");
+      const enhanced = track.status === "ENHANCED";
+      const chosen = source ?? (enhanced ? "enhanced" : "raw");
+      if (chosen === "enhanced" && !enhanced) throw new ApiError(409, "The track has not been enhanced.");
+      track.export = { status: "RUNNING", format, source: chosen, startedAt: new Date().toISOString(), cutsDigest: cutsDigest(track.cuts) };
+      track.exportDoneAt = Date.now() + EXPORT_MS;
+      return view(track);
+    },
   };
+}
+
+/** A small .srt of the sample transcript's kept words, eight to a cue (the real worker groups them more carefully). */
+function sampleCaptionsUrl(cuts: readonly Cut[]): string {
+  const words = (sampleTranscript as Transcript).words;
+  const deleted = deletedFromCuts(words, cuts);
+  const kept = words.filter((_, i) => !deleted.has(i));
+  const time = (seconds: number) => new Date(Math.round(toEditedTime(cuts, seconds) * 1000)).toISOString().slice(11, 23).replace(".", ",");
+  const cues: string[] = [];
+  for (let i = 0; i < kept.length; i += 8) {
+    const group = kept.slice(i, i + 8);
+    cues.push(`${cues.length + 1}\n${time(group[0]!.start)} --> ${time(group[group.length - 1]!.end)}\n${group.map((w) => w.text).join(" ")}\n`);
+  }
+  return URL.createObjectURL(new Blob([cues.join("\n")], { type: "application/x-subrip" }));
 }
 
 export function createMockAuth(): Auth {

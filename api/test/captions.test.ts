@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { buildSrt, cuesFor, srtTime, wrap } from "../src/captions.js";
+import { cutsDigest, deletedFromCuts, toEditedTime } from "../src/edits.js";
+import type { Word } from "../src/transcript.js";
+
+const w = (text: string, start: number, end: number, speaker = "spk_0"): Word => ({ text, start, end, confidence: 1, speaker });
+
+test("edits: the copies of the web app's cut rules behave the same", () => {
+  const cuts = [{ start: 1, end: 2 }, { start: 5, end: 5.5 }];
+  assert.equal(toEditedTime(cuts, 0.5), 0.5);
+  assert.equal(toEditedTime(cuts, 1.5), 1, "inside a cut maps to where the cut was");
+  assert.equal(toEditedTime(cuts, 3), 2);
+  assert.equal(toEditedTime(cuts, 6), 4.5);
+  const words = [w("a", 0.5, 0.9), w("b", 1, 1.6), w("c", 1.7, 2.0004), w("d", 1.9, 2.5), w("e", 5, 5.5)];
+  assert.deepEqual([...deletedFromCuts(words, cuts)], [1, 2, 4], "only words wholly inside a cut (with rounding slack)");
+  // The same literal is asserted in web/src/transcript/cuts.test.ts, so the two digests cannot drift apart.
+  assert.equal(cutsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }]), "d397fd06");
+  assert.equal(cutsDigest([]), cutsDigest([]));
+  assert.notEqual(cutsDigest([{ start: 1, end: 2 }]), cutsDigest([{ start: 1, end: 2.001 }]));
+});
+
+test("srt: timestamps", () => {
+  assert.equal(srtTime(0), "00:00:00,000");
+  assert.equal(srtTime(3725.5), "01:02:05,500");
+  assert.equal(srtTime(59.9996), "00:01:00,000");
+});
+
+test("srt: lines wrap evenly at 42 characters, two lines at most", () => {
+  assert.deepEqual(wrap(["short", "line"]), ["short line"]);
+  const words = "the quick brown fox jumps over the lazy dog and keeps on running".split(" ");
+  const lines = wrap(words)!;
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((line) => line.length <= 42));
+  assert.equal(lines.join(" "), words.join(" "));
+  assert.equal(wrap(Array.from({ length: 30 }, () => "word")), undefined, "too long for two lines");
+});
+
+test("srt: kept words are timed on the edited timeline and deleted ones are dropped", () => {
+  const words = [w("Hello", 0.5, 0.9), w("um", 1.0, 1.3), w("world.", 1.4, 1.9), w("Next", 3.0, 3.4), w("one.", 3.5, 3.9)];
+  const cuts = [{ start: 1.0, end: 1.4 }, { start: 2.0, end: 2.8 }]; // "um", and most of the pause
+  assert.equal(buildSrt(words, cuts), [
+    "1", "00:00:00,500 --> 00:00:01,500", "Hello world.", "",
+    "2", "00:00:01,800 --> 00:00:02,700", "Next one.", "",
+  ].join("\n"));
+});
+
+test("srt: cues break on speaker change, long pauses, sentence ends, 7 seconds and length", () => {
+  const speakers = cuesFor([w("Hi", 0, 0.3, "spk_0"), w("there", 0.4, 0.7, "spk_0"), w("Hey", 0.8, 1, "spk_1")], []);
+  assert.deepEqual(speakers.map((cue) => cue.lines), [["Hi there"], ["Hey"]]);
+
+  const pause = cuesFor([w("one", 0, 0.3), w("two", 1.4, 1.7)], []);
+  assert.equal(pause.length, 2);
+  const pauseCut = cuesFor([w("one", 0, 0.3), w("two", 1.4, 1.7)], [{ start: 0.4, end: 1.3 }]);
+  assert.equal(pauseCut.length, 1, "a pause removed by the edit does not split the cue");
+
+  const sentence = cuesFor([w("Yes.", 0, 0.3), w("And", 0.4, 0.6), w("so?", 0.7, 0.9), w("Right", 1.0, 1.2)], []);
+  assert.deepEqual(sentence.map((cue) => cue.lines), [["Yes."], ["And so?"], ["Right"]]);
+
+  const steady = Array.from({ length: 40 }, (_, i) => w("word", i * 0.4, i * 0.4 + 0.3));
+  const cues = cuesFor(steady, []);
+  assert.ok(cues.length > 1);
+  for (const cue of cues) {
+    assert.ok(cue.end - cue.start <= 7, "at most 7 seconds");
+    assert.ok(cue.lines.length <= 2 && cue.lines.every((line) => line.length <= 42), "at most two lines of 42");
+  }
+  assert.equal(cues.flatMap((cue) => cue.lines.join(" ").split(" ")).length, 40, "no word lost");
+  for (let i = 1; i < cues.length; i++) assert.ok(cues[i]!.start >= cues[i - 1]!.end, "cues do not overlap");
+});
+
+test("srt: a short cue is held a little, but not over the next one", () => {
+  const cues = cuesFor([w("Hi.", 0, 0.2), w("Yo.", 0.5, 0.6), w("End.", 5, 5.1)], []);
+  assert.deepEqual(cues.map((cue) => [cue.start, cue.end]), [[0, 0.5], [0.5, 1.2], [5, 5.7]]);
+});
+
+test("srt: nothing when every word was cut, or there are no words", () => {
+  assert.equal(buildSrt([w("gone", 1, 2)], [{ start: 0, end: 3 }]), "");
+  assert.equal(buildSrt([], []), "");
+});

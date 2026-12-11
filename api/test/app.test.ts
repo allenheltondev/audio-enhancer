@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
-import { handle, type Deps, type HttpEvent, type Track, type TranscribeJobStatus } from "../src/app.js";
+import { handle, type Deps, type ExportJob, type HttpEvent, type Track, type TranscribeJobStatus } from "../src/app.js";
+import { cutsDigest } from "../src/edits.js";
 
 function world() {
   const tracks = new Map<string, Track>();
@@ -10,6 +11,7 @@ function world() {
   const json = new Map<string, unknown>();
   const jobs = new Map<string, TranscribeJobStatus>();
   const transcribed: { jobName: string; mediaKey: string; outputKey: string; maxSpeakers: number }[] = [];
+  const exported: ExportJob[] = [];
   let ids = 0;
   const deps: Deps = {
     tracks: {
@@ -37,6 +39,9 @@ function world() {
     enhancer: {
       async start(rawKey, _contentType, trackId) { started.push(rawKey); return { enhancedKey: `enhanced/${trackId}.out`, failureKey: `failed/${trackId}-error.out` }; },
     },
+    exporter: {
+      async start(job) { exported.push(job); },
+    },
     newId: () => `track-${++ids}`,
     now: () => "2026-01-01T00:00:00.000Z",
   };
@@ -47,7 +52,7 @@ function world() {
     const result = await handle(deps, event);
     return { status: result.statusCode, body: JSON.parse(result.body) };
   };
-  return { call, deps, objects, started, transcribed, json, jobs };
+  return { call, deps, objects, started, transcribed, json, jobs, exported, tracks };
 }
 const upload = { filename: "my episode.m4a", contentType: "audio/mp4" };
 
@@ -250,4 +255,114 @@ test("saving edits while a status refresh is in flight keeps both changes", asyn
   const after = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
   assert.equal(after.body.track.status, "ENHANCED");
   assert.deepEqual(after.body.track.cuts, [{ start: 1, end: 2 }]);
+});
+
+const exportRoute = "POST /tracks/{trackId}/export";
+async function uploaded() {
+  const w = world();
+  await w.call("alice", "POST /tracks", { body: upload });
+  w.objects.add("raw/alice/track-1/my_episode.m4a");
+  return w;
+}
+
+test("export: validates the body, needs the upload and the enhanced audio it asks for", async () => {
+  const w = world();
+  await w.call("alice", "POST /tracks", { body: upload });
+  assert.equal((await w.call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } })).status, 409, "upload not finished");
+  w.objects.add("raw/alice/track-1/my_episode.m4a");
+  for (const body of [undefined, {}, { format: "ogg" }, { format: "mp3", source: "studio" }]) {
+    assert.equal((await w.call("alice", exportRoute, { trackId: "track-1", body })).status, 400, JSON.stringify(body));
+  }
+  const notEnhanced = await w.call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3", source: "enhanced" } });
+  assert.equal(notEnhanced.status, 409);
+  assert.equal(w.exported.length, 0);
+});
+
+test("export: defaults to the original before enhancement, starts the worker once, and hides storage details", async () => {
+  const { call, exported, tracks } = await uploaded();
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 1, end: 2 }] } });
+  const started = await call("alice", exportRoute, { trackId: "track-1", body: { format: "wav" } });
+  assert.equal(started.status, 202);
+  assert.deepEqual(exported, [{ userId: "alice", trackId: "track-1", exportId: "track-2" }]);
+  assert.deepEqual(started.body.track.export, {
+    status: "RUNNING", format: "wav", source: "raw", startedAt: "2026-01-01T00:00:00.000Z", cutsDigest: cutsDigest([{ start: 1, end: 2 }]),
+  });
+  assert.deepEqual(tracks.get("alice/track-1")?.export, {
+    exportId: "track-2", status: "RUNNING", format: "wav", source: "raw", startedAt: "2026-01-01T00:00:00.000Z",
+    audioKey: "exports/alice/track-1/track-2.wav", cutsDigest: cutsDigest([{ start: 1, end: 2 }]),
+  });
+
+  const again = await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } });
+  assert.equal(again.status, 202);
+  assert.equal(again.body.track.export.format, "wav", "the running export is reported, not replaced");
+  assert.equal(exported.length, 1, "no second worker while one is running");
+});
+
+test("export: defaults to the enhanced audio once there is some, and raw can still be asked for", async () => {
+  const { call, objects, exported, deps } = await uploaded();
+  await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" });
+  objects.add("enhanced/track-1.out");
+  const started = await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } });
+  assert.equal(started.body.track.export.source, "enhanced", "the enhancement finishing is noticed by the export request itself");
+  const track = (await deps.tracks.get("alice", "track-1"))!;
+  await deps.tracks.patch(track, { export: { ...track.export!, status: "READY" } });
+  const raw = await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3", source: "raw" } });
+  assert.equal(raw.body.track.export.source, "raw");
+  assert.equal(exported.length, 2);
+});
+
+test("export: a finished export has download links named after the track", async () => {
+  const { call, deps } = await uploaded();
+  await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } });
+  const track = (await deps.tracks.get("alice", "track-1"))!;
+  await deps.tracks.patch(track, { export: { ...track.export!, status: "READY" } });
+  const ready = (await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.export;
+  assert.equal(ready.status, "READY");
+  assert.equal(ready.audioUrl, "https://download.example/exports/alice/track-1/track-2.mp3?name=my episode-edited.mp3");
+  assert.equal(ready.captionsUrl, undefined, "no captions without a transcript");
+
+  await deps.tracks.patch(track, { export: { ...track.export!, status: "READY", captionsKey: "exports/alice/track-1/track-2.srt" } });
+  const withCaptions = (await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.export;
+  assert.equal(withCaptions.captionsUrl, "https://download.example/exports/alice/track-1/track-2.srt?name=my episode.srt");
+
+  await deps.tracks.patch(track, { export: { ...track.export!, status: "FAILED", captionsKey: "exports/alice/track-1/track-2.srt" } });
+  const failed = (await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.export;
+  assert.equal(failed.audioUrl, undefined);
+  assert.equal(failed.captionsUrl, undefined);
+});
+
+test("export: one RUNNING for more than 20 minutes is reported and stored as FAILED, and can be retried", async () => {
+  const { call, deps, exported, tracks } = await uploaded();
+  await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } });
+  deps.now = () => "2026-01-01T00:19:59.000Z";
+  assert.equal((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.export.status, "RUNNING");
+  deps.now = () => "2026-01-01T00:20:01.000Z";
+  assert.equal((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.export.status, "FAILED");
+  assert.equal(tracks.get("alice/track-1")?.export?.status, "FAILED");
+  const retried = await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } });
+  assert.equal(retried.body.track.export.status, "RUNNING");
+  assert.equal(exported.length, 2);
+});
+
+test("export: a stale RUNNING export does not block a new one even without a poll in between", async () => {
+  const { call, deps, exported } = await uploaded();
+  await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } });
+  deps.now = () => "2026-01-01T01:00:00.000Z";
+  assert.equal((await call("alice", exportRoute, { trackId: "track-1", body: { format: "wav" } })).body.track.export.format, "wav");
+  assert.equal(exported.length, 2);
+});
+
+test("export: if the worker cannot be invoked the export is FAILED rather than stuck", async () => {
+  const { deps, tracks } = await uploaded();
+  deps.exporter.start = async () => { throw new Error("throttled"); };
+  await assert.rejects(handle(deps, { routeKey: exportRoute, pathParameters: { trackId: "track-1" }, body: JSON.stringify({ format: "mp3" }),
+    requestContext: { authorizer: { jwt: { claims: { sub: "alice" } } } } }), /throttled/);
+  assert.equal(tracks.get("alice/track-1")?.export?.status, "FAILED");
+});
+
+test("export: another user cannot export or see a track", async () => {
+  const { call, exported } = await uploaded();
+  assert.equal((await call("bob", exportRoute, { trackId: "track-1", body: { format: "mp3" } })).status, 404);
+  assert.equal((await call(undefined, exportRoute, { trackId: "track-1", body: { format: "mp3" } })).status, 401);
+  assert.equal(exported.length, 0);
 });

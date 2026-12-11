@@ -1,7 +1,11 @@
-// Track API: upload a recording, start enhancement, poll for the result, save transcript edits.
+// Track API: upload a recording, start enhancement, poll for the result, save transcript edits, export.
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
+import { cutsDigest, type Cut } from "./edits.js";
+import type { ExportFormat } from "./render.js";
 import { normalizeTranscript } from "./transcript.js";
+
+export type { Cut, ExportFormat };
 
 export type TrackStatus = "UPLOADING" | "ENHANCING" | "ENHANCED" | "FAILED";
 
@@ -29,10 +33,31 @@ export interface Track {
   transcriptJob?: string;
   /** Ranges of the original audio (seconds) the user removed by editing the transcript. Missing means none. */
   cuts?: Cut[];
+  /** The latest export of the edited audio. */
+  export?: TrackExport;
 }
 
-/** A removed range of the original audio, in seconds. */
-export interface Cut { start: number; end: number }
+export type ExportSource = "enhanced" | "raw";
+export type ExportStatus = "RUNNING" | "READY" | "FAILED";
+
+export interface TrackExport {
+  exportId: string;
+  status: ExportStatus;
+  format: ExportFormat;
+  source: ExportSource;
+  startedAt: string;
+  audioKey: string;
+  /** Set by the worker when the track had a transcript to make captions from. */
+  captionsKey?: string;
+  /** cutsDigest of the cut list rendered (set again by the worker to the one it actually read). */
+  cutsDigest: string;
+}
+
+/** What the API asks the export worker to do. The worker reads everything else from the track. */
+export interface ExportJob { userId: string; trackId: string; exportId: string }
+
+/** A RUNNING export older than this has lost its worker (which times out after 15 minutes). */
+export const EXPORT_STALE_MS = 20 * 60 * 1000;
 
 /** Plenty for hours of audio cut word by word, while keeping the track item well under DynamoDB's 400 KB. */
 export const MAX_CUTS = 5000;
@@ -61,6 +86,10 @@ export interface Deps {
   };
   enhancer: {
     start(rawKey: string, contentType: string, trackId: string): Promise<{ enhancedKey: string; failureKey: string }>;
+  };
+  exporter: {
+    /** Invokes the export worker without waiting for it. */
+    start(job: ExportJob): Promise<void>;
   };
   newId(): string;
   now(): string;
@@ -114,8 +143,9 @@ export function parseCuts(value: unknown): Cut[] | string {
 function safeName(filename: string): string {
   return filename.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(-100) || "audio";
 }
+const baseName = (filename: string) => filename.replace(/\.[^.]*$/, "");
 function enhancedName(filename: string): string {
-  return `${filename.replace(/\.[^.]*$/, "")}-enhanced.flac`;
+  return `${baseName(filename)}-enhanced.flac`;
 }
 
 /** An ENHANCING track is finished once SageMaker has written its output or failure object. */
@@ -127,7 +157,7 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
   return deps.tracks.patch(track, { status });
 }
 
-const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
+export const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
 
 /** A TRANSCRIBING track is finished once Transcribe completes (normalize its output once) or fails. */
 async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
@@ -140,10 +170,31 @@ async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
   return deps.tracks.patch(track, { transcriptStatus: job === "COMPLETED" ? "READY" : "FAILED" });
 }
 
+/** The worker marks its export READY or FAILED; one RUNNING for too long has crashed or timed out. */
+async function refreshExport(deps: Deps, track: Track): Promise<Track> {
+  const current = track.export;
+  if (current?.status !== "RUNNING" || Date.parse(deps.now()) - Date.parse(current.startedAt) <= EXPORT_STALE_MS) return track;
+  return deps.tracks.patch(track, { export: { ...current, status: "FAILED" } });
+}
+
+const EXPORT_TYPES: Record<ExportFormat, string> = { mp3: "audio/mpeg", wav: "audio/wav" };
+
+async function exportView(deps: Deps, track: Track) {
+  const { status, format, source, startedAt, cutsDigest: digest, audioKey, captionsKey } = track.export!;
+  const ready = status === "READY";
+  return {
+    status, format, source, startedAt, cutsDigest: digest,
+    audioUrl: ready ? await deps.storage.presignDownload(audioKey, `${baseName(track.filename)}-edited.${format}`, EXPORT_TYPES[format]) : undefined,
+    captionsUrl: ready && captionsKey
+      ? await deps.storage.presignDownload(captionsKey, `${baseName(track.filename)}.srt`, "application/x-subrip") : undefined,
+  };
+}
+
 async function view(deps: Deps, track: Track) {
-  const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, ...shown } = track;
+  const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, export: _export, ...shown } = track;
   return {
     ...shown,
+    export: track.export ? await exportView(deps, track) : undefined,
     transcriptStatus: track.transcriptStatus ?? "NONE",
     cuts: track.cuts ?? [],
     transcriptUrl: track.transcriptStatus === "READY"
@@ -181,7 +232,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
-      return json(200, { track: await view(deps, await refreshTranscript(deps, await refresh(deps, track))) });
+      return json(200, { track: await view(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, track)))) });
     }
     case "POST /tracks/{trackId}/enhance": {
       const found = await deps.tracks.get(userId, trackId);
@@ -213,6 +264,34 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (typeof cuts === "string") return error(400, cuts);
       const updated = await deps.tracks.patch(track, { cuts });
       return json(200, { track: await view(deps, updated) });
+    }
+    case "POST /tracks/{trackId}/export": {
+      const found = await deps.tracks.get(userId, trackId);
+      if (!found) return error(404, "Track not found.");
+      const body = parseBody(event);
+      const format = body?.format;
+      if (format !== "mp3" && format !== "wav") return error(400, "format must be mp3 or wav.");
+      const requested = body?.source;
+      if (requested !== undefined && requested !== "enhanced" && requested !== "raw") return error(400, "source must be enhanced or raw.");
+      const track = await refreshExport(deps, await refresh(deps, found));
+      if (track.export?.status === "RUNNING") return json(202, { track: await view(deps, track) });
+      if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
+      const enhanced = track.status === "ENHANCED" && !!track.enhancedKey;
+      const source: ExportSource = requested ?? (enhanced ? "enhanced" : "raw");
+      if (source === "enhanced" && !enhanced) return error(409, "The track has not been enhanced.");
+      const exportId = deps.newId();
+      const started: TrackExport = {
+        exportId, status: "RUNNING", format, source, startedAt: deps.now(),
+        audioKey: `exports/${userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: cutsDigest(track.cuts ?? []),
+      };
+      const updated = await deps.tracks.patch(track, { export: started });
+      try {
+        await deps.exporter.start({ userId, trackId: track.trackId, exportId });
+      } catch (startError) {
+        await deps.tracks.patch(updated, { export: { ...started, status: "FAILED" } });
+        throw startError;
+      }
+      return json(202, { track: await view(deps, updated) });
     }
     default:
       return error(404, "Not found.");

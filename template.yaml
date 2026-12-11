@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Audio enhancer - media bucket, tracks table and track API
+Description: Audio enhancer - media bucket, tracks table, track API and export worker
 
 Parameters:
   Environment: { Type: String, Default: sandbox, AllowedPattern: '^[a-z0-9-]+$' }
@@ -79,8 +79,10 @@ Resources:
           TRACKS_TABLE: !Ref TracksTable
           MEDIA_BUCKET: !Ref MediaBucket
           ENHANCEMENT_ENDPOINT: !Sub audio-enhancer-${Environment}
+          EXPORT_FUNCTION: !Ref ExportFunction
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref TracksTable }
+        - LambdaInvokePolicy: { FunctionName: !Ref ExportFunction }
         - S3CrudPolicy: { BucketName: !Ref MediaBucket }
         - Statement:
             - Effect: Allow
@@ -98,6 +100,7 @@ Resources:
         TranscribeTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/transcribe' } }
         EnhanceTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/enhance' } }
         SaveEdits: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/tracks/{trackId}/edits' } }
+        ExportTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/export' } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -106,6 +109,40 @@ Resources:
         OutExtension: ['.js=.mjs']
         Banner: ['js=import { createRequire } from "node:module"; const require = createRequire(import.meta.url);']
         Target: es2022
+
+  # Renders an edited track with ffmpeg; the API invokes it asynchronously. A container image so it can carry ffmpeg.
+  ExportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      Architectures: [x86_64]
+      Timeout: 900
+      MemorySize: 3008
+      EphemeralStorage: { Size: 4096 } # a 1 GB upload plus the rendered file
+      Environment:
+        Variables:
+          TRACKS_TABLE: !Ref TracksTable
+          MEDIA_BUCKET: !Ref MediaBucket
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0 # a failed export is reported as FAILED and the user starts another
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub '${MediaBucket.Arn}/raw/*'
+                - !Sub '${MediaBucket.Arn}/enhanced/*'
+                - !Sub '${MediaBucket.Arn}/transcripts/*'
+            - Effect: Allow
+              Action: [s3:PutObject, s3:AbortMultipartUpload]
+              Resource: !Sub '${MediaBucket.Arn}/exports/*'
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt TracksTable.Arn
+    Metadata:
+      DockerContext: ./api
+      Dockerfile: export.Dockerfile
+      DockerTag: v1
 
 Outputs:
   ApiUrl: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com' }

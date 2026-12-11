@@ -77,6 +77,17 @@ export function toOriginalTime(cuts: readonly Cut[], edited: number): number {
   return time;
 }
 
+/**
+ * A short fingerprint of a cut list. The API stores the one an export rendered, so comparing tells
+ * whether the export still matches the edits. api/src/edits.ts has a copy; keep the two the same.
+ */
+export function cutsDigest(cuts: readonly Cut[]): string {
+  const text = JSON.stringify(cuts.map((cut) => [cut.start, cut.end]));
+  let hash = 0x811c9dc5; // FNV-1a, 32 bit
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 /** Hesitation sounds that are safe to remove. Deliberately short: no "like", "so" or "you know". */
 export const FILLERS = new Set(["um", "uh", "er", "ah", "hmm", "mm"]);
 

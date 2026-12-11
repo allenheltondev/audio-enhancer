@@ -7,11 +7,11 @@ echo and regenerate a fuller voice. The enhancement model is
 | Folder | What it is |
 |---|---|
 | `enhancement/` | The enhancer: a local CLI and the SageMaker container. Whole file in, whole file out. |
-| `api/` | A small Lambda API: upload a recording, start enhancement, poll, download. |
-| `template.yaml` | Bucket, tracks table and the API (SAM). |
+| `api/` | A small Lambda API: upload a recording, start enhancement, poll, download; plus the export worker (`export.Dockerfile`). |
+| `template.yaml` | Bucket, tracks table, the API and the export worker (SAM). |
 | `enhancement/endpoint.yaml` | SageMaker async GPU endpoint that scales to zero when idle. |
 
-`web/` is a web app with a transcript-synced player and transcript editing; export is not built yet.
+`web/` is a web app with a transcript-synced player, transcript editing and export of the edited audio.
 
 ## 1. Hear it on your own recordings first
 
@@ -33,7 +33,7 @@ It runs on CPU if there is no GPU, at roughly 2x the audio's length for `--nfe 8
 ## 2. Deploy
 
 ```powershell
-sam build
+sam build                      # needs Docker running: the export worker is a container image with ffmpeg
 sam deploy --guided            # asks for your Cognito UserPoolId and UserPoolClientId
 ./scripts/deploy-endpoint.ps1  # builds the GPU image (downloads the model) and creates the endpoint
 ```
@@ -52,6 +52,7 @@ Every request needs `Authorization: <Cognito access token>`.
 | `POST /tracks/{trackId}/transcribe` | Starts an Amazon Transcribe job (en-US, 2 speakers) on the upload; 202, or 409 before the upload exists |
 | `GET /tracks/{trackId}` | Status (`UPLOADING`, `ENHANCING`, `ENHANCED`, `FAILED`), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts` and download links |
 | `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}]}` | Saves the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000); returns the track |
+| `POST /tracks/{trackId}/export` with `{"format": "mp3" \| "wav", "source"?: "enhanced" \| "raw"}` | Renders the saved edits to a file, with captions when there is a transcript; 202. `source` defaults to enhanced once the track is ENHANCED; 409 before the upload exists or for enhanced audio that does not. While one is running, returns it instead of starting another |
 | `GET /tracks` | Your tracks |
 
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
@@ -65,11 +66,20 @@ Media objects expire after 90 days.
 seconds, sorted and non-overlapping. It is the only edit state stored; the web app derives which
 words are deleted from it.
 
+`export` (absent until the first one) is `{status: RUNNING | READY | FAILED, format, source, startedAt,
+cutsDigest, audioUrl?, captionsUrl?}`. A worker Lambda with ffmpeg removes the cuts (with a 10 ms
+crossfade at each join, so the result is exactly as long as the cuts imply) and writes an MP3 (128k
+mono / 192k stereo) or 24-bit WAV at the source's sample rate, and an `.srt` of the kept words timed to
+the edited audio. Poll until `READY` for the download links. It renders the cuts saved when it starts:
+compare `cutsDigest` with the current cut list to tell whether it is out of date. One still `RUNNING`
+after 20 minutes is reported as `FAILED`.
+
 ## Run the web app
 
 `web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript
 following along. Delete words in the transcript (select them, then Delete) to cut them from playback;
-deleted words stay visible struck through and can be restored, and edits save automatically. Try it without AWS first, against an in-browser fake API with sample audio:
+deleted words stay visible struck through and can be restored, and edits save automatically. Export
+renders the edits to an MP3 or WAV with captions. Try it without AWS first, against an in-browser fake API with sample audio:
 
 ```powershell
 cd web; npm install
@@ -86,6 +96,6 @@ site to `web/dist`; add its origin to `AllowedOrigins` and to the app client's U
 ## Tests
 
 ```powershell
-cd api; npm install; npm run verify            # API logic
+cd api; npm install; npm run verify            # API logic, captions, and rendering (runs ffmpeg if installed)
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```

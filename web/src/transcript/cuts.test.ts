@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Word } from "../api/types";
-import { cutAt, cutsFromDeleted, deletedFromCuts, editedDuration, findFillers, nextPlayableTime, toEditedTime, toOriginalTime } from "./cuts";
+import { cutAt, cutsDigest, cutsFromDeleted, deletedFromCuts, editedDuration, findFillers, nextPlayableTime, toEditedTime, toOriginalTime } from "./cuts";
 
 const w = (text: string, start: number, end: number): Word => ({ text, start, end });
 // 0:a 1:b 2:c 3:d 4:e, with gaps between them
@@ -95,5 +95,14 @@ describe("findFillers", () => {
   it("finds standalone fillers regardless of case and punctuation", () => {
     const text = ["Um,", "so", "uh", "the", "umbrella", "Hmm.", "is", "ER", "mm", "...ah!", "you", "know", "like", "umm"];
     expect(findFillers(text.map((t, i) => w(t, i, i + 0.5)))).toEqual([0, 2, 5, 7, 8, 9]);
+  });
+});
+
+describe("cutsDigest", () => {
+  it("matches the API's copy and changes with the cuts", () => {
+    // The same literal is asserted in api/test/captions.test.ts.
+    expect(cutsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }])).toBe("d397fd06");
+    expect(cutsDigest([{ start: 1, end: 2 }])).not.toBe(cutsDigest([{ start: 1, end: 2.001 }]));
+    expect(cutsDigest([])).toBe(cutsDigest([]));
   });
 });

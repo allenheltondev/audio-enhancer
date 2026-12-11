@@ -1,12 +1,14 @@
-// Loads one track, polls it while a job is running and runs the Enhance / Transcribe actions.
+// Loads one track, polls it while a job is running and runs the Enhance / Transcribe / Export actions.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ApiClient, Track, Transcript } from "./types";
+import type { ApiClient, ExportFormat, ExportSource, Track, Transcript } from "./types";
 
 const POLL_MS = 4000;
-export type Action = "enhance" | "transcribe";
+export type Action = "enhance" | "transcribe" | "export";
+export interface ExportOptions { format: ExportFormat; source?: ExportSource }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-export const isBusy = (track: Track | undefined) => track?.status === "ENHANCING" || track?.transcriptStatus === "TRANSCRIBING";
+export const isBusy = (track: Track | undefined) =>
+  track?.status === "ENHANCING" || track?.transcriptStatus === "TRANSCRIBING" || track?.export?.status === "RUNNING";
 
 export function useTrack(api: ApiClient, trackId: string) {
   const [track, setTrack] = useState<Track>();
@@ -33,11 +35,14 @@ export function useTrack(api: ApiClient, trackId: string) {
     return () => clearInterval(timer);
   }, [busy, reload]);
 
-  const run = useCallback(async (action: Action) => {
+  /** Export needs its options; the other actions take none. */
+  const run = useCallback(async (action: Action, options?: ExportOptions) => {
     setPending((p) => ({ ...p, [action]: true }));
     setActionError((e) => ({ ...e, [action]: undefined }));
     try {
-      setTrack(await (action === "enhance" ? api.enhance(trackId) : api.transcribe(trackId)));
+      setTrack(await (action === "enhance" ? api.enhance(trackId)
+        : action === "transcribe" ? api.transcribe(trackId)
+        : api.startExport(trackId, options ?? { format: "mp3" })));
     } catch (error) {
       setActionError((e) => ({ ...e, [action]: message(error) }));
     } finally {

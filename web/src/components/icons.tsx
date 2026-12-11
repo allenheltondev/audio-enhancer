@@ -53,3 +53,6 @@ export const ScissorsIcon = ({ size = 16 }: Props) => (
 export const RestoreIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" /><path d="M3 3v5h5" /></svg>
 );
+export const DownloadIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14" /></svg>
+);

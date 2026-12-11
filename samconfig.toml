@@ -4,6 +4,7 @@ version = 0.1
 [default.deploy.parameters]
 stack_name = "audio-enhancer-sandbox"
 resolve_s3 = true
+resolve_image_repos = true # an ECR repository for the export worker image
 region = "us-east-1"
 capabilities = "CAPABILITY_IAM"
 

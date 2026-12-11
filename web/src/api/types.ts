@@ -20,6 +20,23 @@ export interface Track extends TrackSummary {
   transcriptUrl?: string;
   /** Ranges of the original audio removed by editing the transcript. Empty when unedited. */
   cuts: Cut[];
+  /** The latest export of the edited audio, if any. */
+  export?: TrackExport;
+}
+
+export type ExportFormat = "mp3" | "wav";
+export type ExportSource = "enhanced" | "raw";
+
+export interface TrackExport {
+  status: "RUNNING" | "READY" | "FAILED";
+  format: ExportFormat;
+  source: ExportSource;
+  startedAt: string;
+  /** cutsDigest() of the cut list the export renders; compare with the current one to see if it is out of date. */
+  cutsDigest: string;
+  /** Presigned downloads, present once READY. Captions only when the track had a transcript. */
+  audioUrl?: string;
+  captionsUrl?: string;
 }
 
 /** A removed range of the original audio, in seconds. Cut lists are sorted and non-overlapping. */
@@ -51,6 +68,8 @@ export interface ApiClient {
   getTranscript(track: Track): Promise<Transcript>;
   /** Replaces the track's cut list. */
   saveCuts(trackId: string, cuts: Cut[]): Promise<Track>;
+  /** Starts rendering the saved edits to a file. The source defaults to the enhanced audio when there is some. */
+  startExport(trackId: string, options: { format: ExportFormat; source?: ExportSource }): Promise<Track>;
 }
 
 export class ApiError extends Error {

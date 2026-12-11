@@ -216,6 +216,19 @@ a.track-row:hover { background: var(--surface-2); }
 .job-state.failed { color: var(--danger); }
 .job-error { margin: 0; color: var(--danger); font-size: 13px; }
 
+/* ---------- Export ---------- */
+.export-panel {
+  display: flex; flex-direction: column; gap: 12px; margin: 0 0 32px;
+  padding: 14px 18px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.jobs + .export-panel { margin-top: -28px; } /* sits 12px under the job cards, like they sit beside each other */
+.export-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.export-row h2 { display: flex; align-items: center; gap: 8px; margin-right: auto; font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-2); }
+.export-row .button { height: 36px; }
+.job-state .export-outdated { color: var(--warn); font-weight: 550; }
+.export-links { display: flex; gap: 8px; flex-wrap: wrap; }
+.export-links .button { text-decoration: none; height: 34px; font-size: 14px; }
+
 /* ---------- Transcript ---------- */
 .transcript { position: relative; font-family: var(--serif); font-size: 20px; line-height: 1.75; color: var(--text); }
 .para { margin: 0 0 30px; }

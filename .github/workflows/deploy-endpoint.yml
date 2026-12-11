@@ -49,34 +49,48 @@ jobs:
           role-session-name: GitHubActions-AudioEnhancer-Endpoint
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Check the GPU quota
-        # The endpoint is one ml.g6.xlarge. An account with a quota of 0 cannot create it, so ask for 1 and stop
-        # here with a clear message, before a long image build.
+      - name: Check the GPU quotas
+        id: quota
+        # AWS is often out of one GPU type, so the endpoint may use any of three, in this order of preference.
+        # Use the types this account has quota for; ask for a quota of 1 on the others for next time.
         run: |
           # JSON output, because with text output the CLI applies --query to each page of results separately.
           # A quota that was never changed is only in the list of defaults.
-          NAME="ml.g6.xlarge for endpoint usage"
+          aws service-quotas list-service-quotas --service-code sagemaker --output json > applied.json
+          aws service-quotas list-aws-default-service-quotas --service-code sagemaker --output json > defaults.json
           find_quota() {
-            aws service-quotas "$1" --service-code sagemaker --output json \
-              | jq -r --arg name "$NAME" '[.Quotas[] | select(.QuotaName == $name)][0] | select(. != null) | "\(.QuotaCode) \(.Value)"'
+            jq -r --arg name "$2" '[.Quotas[] | select(.QuotaName == $name)][0] | select(. != null) | "\(.QuotaCode) \(.Value)"' "$1"
           }
-          QUOTA=$(find_quota list-service-quotas)
-          if [ -z "$QUOTA" ]; then QUOTA=$(find_quota list-aws-default-service-quotas); fi
-          CODE=${QUOTA%% *}; VALUE=${QUOTA##* }
-          echo "$NAME: quota ${VALUE:-unknown} (code ${CODE:-unknown})"
-          if [ -z "$CODE" ]; then
-            echo "::warning::Could not read the SageMaker quota; continuing."
-          elif [ "$(printf '%.0f' "$VALUE")" -lt 1 ]; then
-            PENDING=$(aws service-quotas list-requested-service-quota-change-history-by-quota --service-code sagemaker \
-              --quota-code "$CODE" --query "length(RequestedQuotas[?Status=='PENDING' || Status=='CASE_OPENED'])" --output text)
-            if [ "$PENDING" = "0" ]; then
-              aws service-quotas request-service-quota-increase --service-code sagemaker --quota-code "$CODE" --desired-value 1 >/dev/null
-              echo "::error::This account's quota for ml.g6.xlarge endpoints is 0. An increase to 1 has been requested; run this workflow again once AWS approves it."
+          TYPES=""
+          for TYPE in ml.g6.xlarge ml.g5.xlarge ml.g4dn.xlarge; do
+            NAME="$TYPE for endpoint usage"
+            QUOTA=$(find_quota applied.json "$NAME")
+            if [ -z "$QUOTA" ]; then QUOTA=$(find_quota defaults.json "$NAME"); fi
+            CODE=${QUOTA%% *}; VALUE=${QUOTA##* }
+            echo "$NAME: quota ${VALUE:-unknown} (code ${CODE:-unknown})"
+            if [ -z "$CODE" ]; then
+              echo "::warning::Could not read the quota for $TYPE; not using it."
+            elif [ "$(printf '%.0f' "$VALUE")" -ge 1 ]; then
+              TYPES="$TYPES$TYPE,"
             else
-              echo "::error::This account's quota for ml.g6.xlarge endpoints is 0 and an increase request is still open; run this workflow again once AWS approves it."
+              PENDING=$(aws service-quotas list-requested-service-quota-change-history-by-quota --service-code sagemaker \
+                --quota-code "$CODE" --query "length(RequestedQuotas[?Status=='PENDING' || Status=='CASE_OPENED'])" --output text)
+              if [ "$PENDING" = "0" ]; then
+                aws service-quotas request-service-quota-increase --service-code sagemaker --quota-code "$CODE" --desired-value 1 >/dev/null
+                echo "::warning::Quota for $TYPE endpoints is 0; an increase to 1 has been requested. Not using it this time."
+              else
+                echo "::warning::Quota for $TYPE endpoints is 0 and an increase request is still open. Not using it this time."
+              fi
             fi
+          done
+          if [ -z "$TYPES" ]; then
+            echo "::error::This account has no quota for any of the GPU types. Run this workflow again once AWS approves an increase."
             exit 1
           fi
+          # Always three entries, so that a type dropped from the list does not linger from an earlier deploy.
+          TYPES=$(echo "${TYPES}none,none,none" | cut -d, -f1-3)
+          echo "Instance types: $TYPES"
+          echo "types=$TYPES" >> "$GITHUB_OUTPUT"
 
       - name: Resolve names
         id: names
@@ -131,7 +145,8 @@ jobs:
               "Environment=$ENVIRONMENT" \
               "MediaBucketName=${{ steps.names.outputs.bucket }}" \
               "ImageUri=${{ steps.names.outputs.image }}" \
-              "ImageTag=${{ steps.names.outputs.tag }}"
+              "ImageTag=${{ steps.names.outputs.tag }}" \
+              "InstanceTypes=${{ steps.quota.outputs.types }}"
 
       - name: Diagnose failed deploy
         if: ${{ failure() }}

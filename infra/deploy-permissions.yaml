@@ -92,6 +92,7 @@ Resources:
             Effect: Allow
             Action:
               - servicequotas:ListServiceQuotas
+              - servicequotas:ListAWSDefaultServiceQuotas
               - servicequotas:GetServiceQuota
               - servicequotas:RequestServiceQuotaIncrease
               - servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota

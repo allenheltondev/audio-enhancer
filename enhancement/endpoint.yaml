@@ -6,6 +6,14 @@ Parameters:
   MediaBucketName: { Type: String }
   ImageUri: { Type: String }
   ImageTag: { Type: String, AllowedPattern: '^[A-Za-z0-9-]+$', Description: Makes model and config names unique per image }
+  InstanceTypes:
+    Type: CommaDelimitedList
+    Default: ml.g6.xlarge,none,none
+    Description: Three GPU instance types in order of preference; "none" for an unused slot. AWS is often out of one type.
+
+Conditions:
+  HasSecondType: !Not [!Equals [!Select [1, !Ref InstanceTypes], none]]
+  HasThirdType: !Not [!Equals [!Select [2, !Ref InstanceTypes], none]]
 
 Resources:
   EndpointRole:
@@ -65,7 +73,14 @@ Resources:
         - VariantName: AllTraffic
           ModelName: !GetAtt Model.ModelName
           InitialInstanceCount: 1
-          InstanceType: ml.g6.xlarge
+          # With one type, name it directly. With several, SageMaker tries them in order when one has no capacity.
+          InstanceType: !If [HasSecondType, !Ref AWS::NoValue, !Select [0, !Ref InstanceTypes]]
+          InstancePools: !If
+            - HasSecondType
+            - - { InstanceType: !Select [0, !Ref InstanceTypes], Priority: 1 }
+              - { InstanceType: !Select [1, !Ref InstanceTypes], Priority: 2 }
+              - !If [HasThirdType, { InstanceType: !Select [2, !Ref InstanceTypes], Priority: 3 }, !Ref AWS::NoValue]
+            - !Ref AWS::NoValue
           InitialVariantWeight: 1
 
   Endpoint:

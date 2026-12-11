@@ -21,7 +21,7 @@ const BUCKET = required("MEDIA_BUCKET");
 const ENDPOINT = required("ENHANCEMENT_ENDPOINT");
 const EXPORT_FUNCTION = required("EXPORT_FUNCTION");
 const PROOFREAD_FUNCTION = required("PROOFREAD_FUNCTION");
-/** "none" (the stack parameter's default) or empty turns linking blog posts off. */
+/** The stack resolves this to Booked's URL or "none"; anything that is not a URL turns linking blog posts off. */
 const BOOKED_API_URL = /^https?:\/\//.test(process.env.BOOKED_API_URL ?? "") ? process.env.BOOKED_API_URL! : "";
 const MAX_UPLOAD_BYTES = 1024 ** 3; // SageMaker async inference accepts payloads up to 1 GB
 const URL_SECONDS = 900;

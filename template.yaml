@@ -27,16 +27,18 @@ Parameters:
     Description: Claude model in Amazon Bedrock (bedrock-mantle model ID) that proofreads transcripts. The account needs access to it.
   BookedApiUrl:
     Type: String
-    Default: none
+    Default: auto
     Description: >-
-      Base URL of the Booked API (e.g. https://api.booked.readysetcloud.io), or "none". When set, a track can be linked to
-      the blog post it narrates and proofreading checks the transcript against the post. "none" turns the feature off.
+      Where the Booked API is, for linking a track to the blog post it narrates. "auto" (the default) uses Booked's
+      well-known address next to this app, https://api.booked.<BaseCustomDomain>, and is off when no custom domain is
+      deployed. A URL overrides it (e.g. to point a sandbox at production Booked); "none" turns the feature off.
 
 # Both must be set for the custom domain resources to deploy; one without the other is a no-op, not a deploy error.
 Conditions:
   HasBaseCustomDomain: !Not [!Equals [!Ref BaseCustomDomain, '']]
   HasHostedZoneId: !Not [!Equals [!Ref HostedZoneId, '']]
   DeployCustomDomain: !And [!Condition HasBaseCustomDomain, !Condition HasHostedZoneId]
+  BookedAuto: !Equals [!Ref BookedApiUrl, auto]
 
 Globals:
   Function:
@@ -176,7 +178,10 @@ Resources:
           ENHANCEMENT_ENDPOINT: !Sub audio-enhancer-${Environment}
           EXPORT_FUNCTION: !Ref ExportFunction
           PROOFREAD_FUNCTION: !Ref ProofreadFunction
-          BOOKED_API_URL: !Ref BookedApiUrl # called with the caller's own ID token; no IAM involved
+          BOOKED_API_URL: !If # called with the caller's own ID token; no IAM involved
+            - BookedAuto
+            - !If [DeployCustomDomain, !Sub 'https://api.booked.${BaseCustomDomain}', none]
+            - !Ref BookedApiUrl
       Policies:
         - Statement: # Track Activity events for the shared badge chest (rsc-core), on the default bus
             - Effect: Allow

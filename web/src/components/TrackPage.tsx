@@ -142,13 +142,13 @@ function EnhanceCard({ track, pending, error, run }: CardProps) {
         <JobState tone="done" icon={<CheckIcon />}>Enhanced. Switch between <em>Original</em> and <em>Enhanced</em> in the player to compare.</JobState>
       ) : track.status === "FAILED" ? (
         <>
-          <Alert variant="error">Enhancement failed. Trying again often works.</Alert>
+          <Alert variant="error">{track.enhanceError ?? "Enhancement failed. Trying again often works."}</Alert>
           {button("Try again")}
         </>
       ) : (
         <>
-          <JobState>{track.rawUrl ? "Remove noise and room echo, and rebuild a fuller voice." : "Waiting for the upload to finish."}</JobState>
-          {button("Enhance")}
+          <JobState>{track.rawUrl ? "Remove noise and room echo, and rebuild a fuller voice." : "The upload did not finish. Upload the file again from the recordings page."}</JobState>
+          {track.rawUrl && button("Enhance")}
         </>
       )}
       {error && <Alert variant="error">{error}</Alert>}

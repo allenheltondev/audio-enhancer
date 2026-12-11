@@ -1,6 +1,7 @@
 // The API's shapes and the one interface the UI talks to. Real and mock clients implement it.
 
-export type TrackStatus = "UPLOADING" | "ENHANCING" | "ENHANCED" | "FAILED";
+/** UPLOADING until the file has arrived; UPLOADED only on a track whose enhancement has not been started. */
+export type TrackStatus = "UPLOADING" | "UPLOADED" | "ENHANCING" | "ENHANCED" | "FAILED";
 export type TranscriptStatus = "NONE" | "TRANSCRIBING" | "READY" | "FAILED";
 export type ProofreadStatus = "NONE" | "RUNNING" | "DONE" | "FAILED";
 
@@ -17,6 +18,8 @@ export interface Track extends TrackSummary {
   rawUrl?: string;
   /** Presigned, expires after ~15 minutes. Present once status is ENHANCED. */
   enhancedUrl?: string;
+  /** Why status is FAILED when enhancement could not even be started. */
+  enhanceError?: string;
   transcriptStatus: TranscriptStatus;
   transcriptUrl?: string;
   /** Ranges of the original audio removed by editing the transcript. Empty when unedited. */

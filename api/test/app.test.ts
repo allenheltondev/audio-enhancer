@@ -95,6 +95,91 @@ test("upload, enhance, then download the result", async () => {
   assert.deepEqual((await call("alice", "GET /tracks")).body.tracks.map((track: Track) => track.status), ["ENHANCED"]);
 });
 
+test("reporting the upload starts transcription and enhancement by itself, once", async () => {
+  const { call, objects, started, transcribed } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  assert.equal((await call("alice", "POST /tracks/{trackId}/uploaded", { trackId: "track-1" })).status, 409, "nothing is in S3 yet");
+  assert.equal((await call("bob", "POST /tracks/{trackId}/uploaded", { trackId: "track-1" })).status, 404);
+
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  const begun = await call("alice", "POST /tracks/{trackId}/uploaded", { trackId: "track-1" });
+  assert.equal(begun.status, 200);
+  assert.equal(begun.body.track.status, "ENHANCING");
+  assert.equal(begun.body.track.transcriptStatus, "TRANSCRIBING");
+  assert.match(begun.body.track.rawUrl, /raw\/alice\/track-1/, "the original is playable as soon as it is uploaded");
+
+  await call("alice", "POST /tracks/{trackId}/uploaded", { trackId: "track-1" });
+  await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(started.length, 1);
+  assert.equal(transcribed.length, 1);
+});
+
+test("reading a track whose upload was never reported starts it too", async () => {
+  const { call, objects, started, transcribed } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  assert.equal((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.status, "UPLOADING");
+  assert.equal(started.length, 0);
+
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  const read = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(read.body.track.status, "ENHANCING");
+  assert.equal(read.body.track.transcriptStatus, "TRANSCRIBING");
+  assert.equal(started.length, 1);
+  assert.equal(transcribed.length, 1);
+});
+
+test("when the enhancement service cannot be reached the track says why, and the transcript still starts", async () => {
+  const { call, deps, objects, transcribed } = world();
+  const working = deps.enhancer.start;
+  deps.enhancer.start = async () => { throw new Error("Endpoint audio-enhancer-production not found"); };
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+
+  const begun = await call("alice", "POST /tracks/{trackId}/uploaded", { trackId: "track-1" });
+  assert.equal(begun.status, 200);
+  assert.equal(begun.body.track.status, "FAILED");
+  assert.match(begun.body.track.enhanceError, /enhancement service is not available/);
+  assert.equal(begun.body.track.transcriptStatus, "TRANSCRIBING");
+  assert.equal(transcribed.length, 1);
+
+  const retry = await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" });
+  assert.equal(retry.status, 503, "a clear answer, not an internal error");
+  assert.match(retry.body.message, /enhancement service is not available/);
+
+  deps.enhancer.start = working;
+  const enhancing = await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" });
+  assert.equal(enhancing.status, 202);
+  assert.equal(enhancing.body.track.status, "ENHANCING");
+  assert.equal(enhancing.body.track.enhanceError, undefined);
+});
+
+test("a second enhancement that cannot start keeps the enhanced version", async () => {
+  const { call, deps, objects } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  await call("alice", "POST /tracks/{trackId}/uploaded", { trackId: "track-1" });
+  objects.add("enhanced/track-1.out");
+  assert.equal((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.status, "ENHANCED");
+
+  deps.enhancer.start = async () => { throw new Error("down"); };
+  assert.equal((await call("alice", "POST /tracks/{trackId}/enhance", { trackId: "track-1" })).status, 503);
+  const after = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(after.body.track.status, "ENHANCED");
+  assert.match(after.body.track.enhancedUrl, /enhanced\/track-1\.out/);
+});
+
+test("when Transcribe refuses the job the transcript is FAILED and enhancement still starts", async () => {
+  const { call, deps, objects, started } = world();
+  deps.transcriber.start = async () => { throw new Error("AccessDenied"); };
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  const begun = await call("alice", "POST /tracks/{trackId}/uploaded", { trackId: "track-1" });
+  assert.equal(begun.body.track.transcriptStatus, "FAILED");
+  assert.equal(begun.body.track.status, "ENHANCING");
+  assert.equal(started.length, 1);
+  assert.equal((await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 503);
+});
+
 test("a failure object marks the track failed, and it can be retried", async () => {
   const { call, objects, started } = world();
   await call("alice", "POST /tracks", { body: upload });

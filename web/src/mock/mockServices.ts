@@ -60,7 +60,7 @@ function seed(): MockTrack[] {
     { ...base, trackId: "t-episode-12", filename: "Episode 12 - Studio at home.wav", status: "ENHANCED", createdAt: minutesAgo(48),
       enhancedUrl, transcriptStatus: "READY", transcriptUrl: TRANSCRIPT_URL,
       words: proofread, proofreadStatus: "DONE", corrections: corrections(proofread), transcriptRevision: 2 },
-    { ...base, trackId: "t-interview", filename: "Interview raw take.wav", status: "UPLOADING", createdAt: minutesAgo(60 * 26),
+    { ...base, trackId: "t-interview", filename: "Interview raw take.wav", status: "UPLOADED", createdAt: minutesAgo(60 * 26),
       transcriptStatus: "NONE" },
     { ...base, trackId: "t-voiceover", filename: "Voiceover draft 3.m4a", contentType: "audio/x-m4a", status: "ENHANCING",
       createdAt: minutesAgo(3), transcriptStatus: "TRANSCRIBING", enhanceDoneAt: Date.now() + ENHANCE_MS, transcribeDoneAt: Date.now() + TRANSCRIBE_MS },
@@ -150,6 +150,9 @@ export function createMockApi(): ApiClient {
       }
       track.uploadedUrl = URL.createObjectURL(file);
       track.rawUrl = track.uploadedUrl;
+      // As in the API: once the file has arrived, enhancement and transcription start by themselves.
+      Object.assign(track, { status: "ENHANCING", enhanceDoneAt: Date.now() + ENHANCE_MS,
+        transcriptStatus: "TRANSCRIBING", transcribeDoneAt: Date.now() + TRANSCRIBE_MS });
       return view(track);
     },
     async enhance(trackId) {

@@ -126,8 +126,8 @@ export function TrackList({ api }: { api: ApiClient }) {
 }
 
 const STATUS: Record<TrackStatus, { label: string; tone: StatusBadgeTone }> = {
-  // The API keeps UPLOADING until enhancement starts, so it also means "uploaded, not enhanced".
-  UPLOADING: { label: "Not enhanced", tone: "neutral" },
+  UPLOADING: { label: "Upload not finished", tone: "neutral" },
+  UPLOADED: { label: "Not enhanced", tone: "neutral" },
   ENHANCING: { label: "Enhancing", tone: "warning" },
   ENHANCED: { label: "Enhanced", tone: "success" },
   FAILED: { label: "Failed", tone: "error" },

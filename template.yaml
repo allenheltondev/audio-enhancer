@@ -203,6 +203,7 @@ Resources:
               Resource: '*'
       Events:
         CreateTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /tracks } }
+        Uploaded: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/uploaded' } }
         ListTracks: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /tracks } }
         GetTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}' } }
         TranscribeTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/transcribe' } }

@@ -10,7 +10,8 @@ import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat };
 
-export type TrackStatus = "UPLOADING" | "ENHANCING" | "ENHANCED" | "FAILED";
+/** UPLOADING until the file is in S3; UPLOADED only when enhancement has not been started for it. */
+export type TrackStatus = "UPLOADING" | "UPLOADED" | "ENHANCING" | "ENHANCED" | "FAILED";
 
 export type TranscriptStatus = "NONE" | "TRANSCRIBING" | "READY" | "FAILED";
 export type TranscribeJobStatus = "IN_PROGRESS" | "COMPLETED" | "FAILED";
@@ -30,6 +31,8 @@ export interface Track {
   enhancedKey?: string;
   /** Where SageMaker will write an error report if enhancement fails. */
   failureKey?: string;
+  /** Why enhancement is FAILED when it could not even be started (the service is not deployed or not reachable). */
+  enhanceError?: string;
   createdAt: string;
   /** Missing on tracks created before transcription existed, which means NONE. */
   transcriptStatus?: TranscriptStatus;
@@ -215,6 +218,48 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
   return updated;
 }
 
+const ENHANCER_UNAVAILABLE = "The enhancement service is not available, so this recording could not be enhanced.";
+
+/**
+ * Starts enhancement. If the service cannot be reached the track is FAILED with the reason, unless it already has
+ * an enhanced version, which a failed second attempt must not take away.
+ */
+async function startEnhancement(deps: Deps, track: Track): Promise<{ track: Track; started: boolean }> {
+  let started;
+  try {
+    started = await deps.enhancer.start(track.rawKey, track.contentType, track.trackId);
+  } catch (cause) {
+    console.error("Could not start enhancement", cause);
+    if (track.status === "ENHANCED") return { track, started: false };
+    return { track: await deps.tracks.patch(track, { status: "FAILED", enhanceError: ENHANCER_UNAVAILABLE }), started: false };
+  }
+  return { track: await deps.tracks.patch(track, { status: "ENHANCING", ...started, enhanceError: undefined }), started: true };
+}
+
+/** Starts transcription. If Transcribe refuses the job, a track with no transcript is FAILED; an existing transcript is kept. */
+async function startTranscription(deps: Deps, track: Track): Promise<{ track: Track; started: boolean }> {
+  const transcriptJob = `${track.trackId}-${deps.newId()}`;
+  try {
+    await deps.transcriber.start(transcriptJob, track.rawKey, transcriptKey(track, "provider.json"), MAX_SPEAKERS);
+  } catch (cause) {
+    console.error("Could not start transcription", cause);
+    if (track.transcriptStatus === "READY") return { track, started: false };
+    return { track: await deps.tracks.patch(track, { transcriptStatus: "FAILED" }), started: false };
+  }
+  return { track: await deps.tracks.patch(track, { transcriptStatus: "TRANSCRIBING", transcriptJob }), started: true };
+}
+
+/**
+ * Once an upload has landed, everything starts by itself: transcription (which proofreading follows) and
+ * enhancement. The web app reports the upload, and reading the track does the same for one whose tab closed first.
+ */
+async function begin(deps: Deps, track: Track): Promise<Track> {
+  if (track.status !== "UPLOADING" || !(await deps.storage.exists(track.rawKey))) return track;
+  const uploaded = await deps.tracks.patch(track, { status: "UPLOADED" });
+  const untranscribed = (uploaded.transcriptStatus ?? "NONE") === "NONE";
+  return (await startEnhancement(deps, untranscribed ? (await startTranscription(deps, uploaded)).track : uploaded)).track;
+}
+
 export const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
 /** The linked post's spoken text, `{ contentId, script }`, kept with the transcript so the proofreading worker can read it. */
 export const scriptKey = (track: Track) => transcriptKey(track, "script.json");
@@ -349,8 +394,14 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
-      const refreshed = await refreshProofread(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, track))));
+      const refreshed = await refreshProofread(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, track)))));
       return json(200, { track: await view(deps, refreshed) });
+    }
+    case "POST /tracks/{trackId}/uploaded": {
+      const track = await deps.tracks.get(userId, trackId);
+      if (!track) return error(404, "Track not found.");
+      if (track.status === "UPLOADING" && !(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
+      return json(200, { track: await view(deps, await begin(deps, track)) });
     }
     case "POST /tracks/{trackId}/enhance": {
       const found = await deps.tracks.get(userId, trackId);
@@ -358,8 +409,8 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const track = await refresh(deps, found);
       if (track.status === "ENHANCING") return json(202, { track: await view(deps, track) });
       if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
-      const started = await deps.enhancer.start(track.rawKey, track.contentType, track.trackId);
-      const updated = await deps.tracks.patch(track, { status: "ENHANCING", ...started });
+      const { track: updated, started } = await startEnhancement(deps, track);
+      if (!started) return error(503, ENHANCER_UNAVAILABLE);
       return json(202, { track: await view(deps, updated) });
     }
     case "POST /tracks/{trackId}/transcribe": {
@@ -368,9 +419,8 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const track = await refreshTranscript(deps, found);
       if (track.transcriptStatus === "TRANSCRIBING") return json(202, { track: await view(deps, track) });
       if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
-      const transcriptJob = `${track.trackId}-${deps.newId()}`;
-      await deps.transcriber.start(transcriptJob, track.rawKey, transcriptKey(track, "provider.json"), MAX_SPEAKERS);
-      const updated = await deps.tracks.patch(track, { transcriptStatus: "TRANSCRIBING", transcriptJob });
+      const { track: updated, started } = await startTranscription(deps, track);
+      if (!started) return error(503, "The transcription service is not available, so this recording could not be transcribed.");
       return json(202, { track: await view(deps, updated) });
     }
     case "PUT /tracks/{trackId}/edits": {

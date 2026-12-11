@@ -31,7 +31,13 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
       for (const [name, value] of Object.entries(created.upload.fields)) form.append(name, value);
       form.append("file", file); // S3 ignores fields after the file, so it goes last
       await postForm(created.upload.url, form, onProgress);
-      return track(created);
+      // Tells the API the file has arrived, which starts transcription and enhancement. If this call is lost,
+      // opening the recording starts them instead.
+      try {
+        return track(await request("POST", `/tracks/${encodeURIComponent(created.track.trackId)}/uploaded`));
+      } catch {
+        return track(created);
+      }
     },
     async enhance(trackId) {
       return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/enhance`));

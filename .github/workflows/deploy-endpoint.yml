@@ -105,7 +105,8 @@ jobs:
             || aws ecr create-repository --repository-name "${{ steps.names.outputs.repository }}" >/dev/null
 
       - name: Build the image
-        run: docker build -t "${{ steps.names.outputs.image }}" enhancement
+        # SageMaker only accepts a plain single-image manifest. With provenance on, Docker pushes an image index.
+        run: docker build --provenance=false --sbom=false -t "${{ steps.names.outputs.image }}" enhancement
 
       - name: Push the image
         run: |
@@ -114,6 +115,13 @@ jobs:
 
       - name: Deploy the endpoint
         run: |
+          # A first deploy that failed leaves an empty stack that cannot be updated; remove it and start again.
+          STACK="audio-enhancer-$ENVIRONMENT-endpoint"
+          STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
+          if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
+            aws cloudformation delete-stack --stack-name "$STACK"
+            aws cloudformation wait stack-delete-complete --stack-name "$STACK"
+          fi
           aws cloudformation deploy \
             --template-file enhancement/endpoint.yaml \
             --stack-name "audio-enhancer-$ENVIRONMENT-endpoint" \

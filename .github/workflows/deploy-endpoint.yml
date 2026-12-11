@@ -56,8 +56,10 @@ jobs:
         run: |
           # JSON output, because with text output the CLI applies --query to each page of results separately.
           # A quota that was never changed is only in the list of defaults.
+          # SageMaker has hundreds of quotas and Service Quotas throttles the listing, so retry patiently.
+          export AWS_RETRY_MODE=adaptive AWS_MAX_ATTEMPTS=12
           aws service-quotas list-service-quotas --service-code sagemaker --output json > applied.json
-          aws service-quotas list-aws-default-service-quotas --service-code sagemaker --output json > defaults.json
+          echo '{"Quotas":[]}' > defaults.json
           find_quota() {
             jq -r --arg name "$2" '[.Quotas[] | select(.QuotaName == $name)][0] | select(. != null) | "\(.QuotaCode) \(.Value)"' "$1"
           }
@@ -65,7 +67,12 @@ jobs:
           for TYPE in ml.g6.xlarge ml.g5.xlarge ml.g4dn.xlarge; do
             NAME="$TYPE for endpoint usage"
             QUOTA=$(find_quota applied.json "$NAME")
-            if [ -z "$QUOTA" ]; then QUOTA=$(find_quota defaults.json "$NAME"); fi
+            if [ -z "$QUOTA" ]; then
+              if [ "$(jq '.Quotas | length' defaults.json)" = "0" ]; then
+                aws service-quotas list-aws-default-service-quotas --service-code sagemaker --output json > defaults.json
+              fi
+              QUOTA=$(find_quota defaults.json "$NAME")
+            fi
             CODE=${QUOTA%% *}; VALUE=${QUOTA##* }
             echo "$NAME: quota ${VALUE:-unknown} (code ${CODE:-unknown})"
             if [ -z "$CODE" ]; then

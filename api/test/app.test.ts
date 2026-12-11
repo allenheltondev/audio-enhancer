@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handle, type Deps, type HttpEvent, type Track } from "../src/app.js";
+import { normalizeTranscript } from "../src/transcript.js";
+import { handle, type Deps, type HttpEvent, type Track, type TranscribeJobStatus } from "../src/app.js";
 
 function world() {
   const tracks = new Map<string, Track>();
   const objects = new Set<string>();
   const started: string[] = [];
+  const json = new Map<string, unknown>();
+  const jobs = new Map<string, TranscribeJobStatus>();
+  const transcribed: { jobName: string; mediaKey: string; outputKey: string; maxSpeakers: number }[] = [];
   let ids = 0;
   const deps: Deps = {
     tracks: {
@@ -17,6 +21,13 @@ function world() {
       async presignUpload(key, contentType) { return { url: "https://upload.example", fields: { key, "Content-Type": contentType } }; },
       async exists(key) { return objects.has(key); },
       async presignDownload(key, filename) { return `https://download.example/${key}?name=${filename}`; },
+      async presignInline(key) { return `https://inline.example/${key}`; },
+      async getJson(key) { return json.get(key); },
+      async putJson(key, value) { json.set(key, value); },
+    },
+    transcriber: {
+      async start(jobName, mediaKey, outputKey, maxSpeakers) { transcribed.push({ jobName, mediaKey, outputKey, maxSpeakers }); jobs.set(jobName, "IN_PROGRESS"); },
+      async status(jobName) { return jobs.get(jobName) ?? "FAILED"; },
     },
     enhancer: {
       async start(rawKey, _contentType, trackId) { started.push(rawKey); return { enhancedKey: `enhanced/${trackId}.out`, failureKey: `failed/${trackId}-error.out` }; },
@@ -31,7 +42,7 @@ function world() {
     const result = await handle(deps, event);
     return { status: result.statusCode, body: JSON.parse(result.body) };
   };
-  return { call, objects, started };
+  return { call, objects, started, transcribed, json, jobs };
 }
 const upload = { filename: "my episode.m4a", contentType: "audio/mp4" };
 
@@ -88,4 +99,75 @@ test("bad uploads are rejected", async () => {
   assert.equal((await call("alice", "POST /tracks")).status, 400);
   const sneaky = await call("alice", "POST /tracks", { body: { filename: "../../etc/passwd.wav", contentType: "audio/wav" } });
   assert.equal(sneaky.body.upload.fields.key, "raw/alice/track-1/_.._etc_passwd.wav");
+});
+
+const providerOutput = { results: { items: [
+  { type: "pronunciation", start_time: "0.42", end_time: "0.71", speaker_label: "spk_0", alternatives: [{ confidence: "0.99", content: "Hello" }] },
+  { type: "punctuation", alternatives: [{ confidence: "0.0", content: "," }] },
+  { type: "pronunciation", start_time: "0.80", end_time: "1.10", speaker_label: "spk_0", alternatives: [{ confidence: "0.87", content: "world" }] },
+  { type: "punctuation", alternatives: [{ confidence: "0.0", content: "." }] },
+  { type: "pronunciation", start_time: "1.50", end_time: "1.90", speaker_label: "spk_1", alternatives: [{ confidence: "0.95", content: "Hi" }] },
+  { type: "pronunciation", start_time: "2.00", end_time: "2.30", alternatives: [{ confidence: "0.5", content: "there" }] },
+] } };
+
+test("the normalizer attaches punctuation to words and keeps speakers", () => {
+  assert.deepEqual(normalizeTranscript(providerOutput), { words: [
+    { text: "Hello,", start: 0.42, end: 0.71, confidence: 0.99, speaker: "spk_0" },
+    { text: "world.", start: 0.8, end: 1.1, confidence: 0.87, speaker: "spk_0" },
+    { text: "Hi", start: 1.5, end: 1.9, confidence: 0.95, speaker: "spk_1" },
+    { text: "there", start: 2, end: 2.3, confidence: 0.5 },
+  ] });
+  assert.deepEqual(normalizeTranscript({}), { words: [] });
+});
+
+test("transcribe starts once, then refreshes to READY with a fetchable words file", async () => {
+  const { call, objects, transcribed, json, jobs } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  assert.equal((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.transcriptStatus, "NONE");
+  assert.equal((await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 409);
+
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  const started = await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" });
+  assert.equal(started.status, 202);
+  assert.equal(started.body.track.transcriptStatus, "TRANSCRIBING");
+  assert.equal(started.body.track.transcriptUrl, undefined);
+  assert.equal(started.body.track.transcriptJob, undefined);
+  assert.equal(transcribed[0]?.mediaKey, "raw/alice/track-1/my_episode.m4a");
+  assert.equal(transcribed[0]?.outputKey, "transcripts/alice/track-1/provider.json");
+  assert.equal(transcribed[0]?.maxSpeakers, 2);
+
+  assert.equal((await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 202);
+  assert.equal(transcribed.length, 1, "no second job while transcribing");
+
+  json.set("transcripts/alice/track-1/provider.json", providerOutput);
+  jobs.set(transcribed[0]!.jobName, "COMPLETED");
+  const done = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(done.body.track.transcriptStatus, "READY");
+  assert.equal(done.body.track.transcriptUrl, "https://inline.example/transcripts/alice/track-1/words.json");
+  assert.deepEqual(json.get("transcripts/alice/track-1/words.json"), normalizeTranscript(providerOutput));
+
+  assert.equal((await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 202);
+  assert.equal(transcribed.length, 2, "re-running after READY starts a new job");
+  assert.notEqual(transcribed[0]!.jobName, transcribed[1]!.jobName);
+});
+
+test("a failed transcription job marks the transcript FAILED and can be retried", async () => {
+  const { call, objects, transcribed, jobs } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" });
+  jobs.set(transcribed[0]!.jobName, "FAILED");
+  const failed = await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(failed.body.track.transcriptStatus, "FAILED");
+  assert.equal(failed.body.track.transcriptUrl, undefined);
+  assert.equal((await call("alice", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 202);
+  assert.equal(transcribed.length, 2);
+});
+
+test("another user cannot transcribe a track", async () => {
+  const { call, objects, transcribed } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  objects.add("raw/alice/track-1/my_episode.m4a");
+  assert.equal((await call("bob", "POST /tracks/{trackId}/transcribe", { trackId: "track-1" })).status, 404);
+  assert.equal(transcribed.length, 0);
 });

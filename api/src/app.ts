@@ -1,7 +1,15 @@
 // Track API: upload a recording, start enhancement, poll for the result.
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
+import { normalizeTranscript } from "./transcript.js";
+
 export type TrackStatus = "UPLOADING" | "ENHANCING" | "ENHANCED" | "FAILED";
+
+export type TranscriptStatus = "NONE" | "TRANSCRIBING" | "READY" | "FAILED";
+export type TranscribeJobStatus = "IN_PROGRESS" | "COMPLETED" | "FAILED";
+
+/** Speakers Transcribe is asked to tell apart (a host and a guest). */
+export const MAX_SPEAKERS = 2;
 
 export interface Track {
   userId: string;
@@ -15,6 +23,10 @@ export interface Track {
   /** Where SageMaker will write an error report if enhancement fails. */
   failureKey?: string;
   createdAt: string;
+  /** Missing on tracks created before transcription existed, which means NONE. */
+  transcriptStatus?: TranscriptStatus;
+  /** Name of the latest Transcribe job; names must be unique so each attempt gets its own. */
+  transcriptJob?: string;
 }
 
 export interface Deps {
@@ -27,6 +39,15 @@ export interface Deps {
     presignUpload(key: string, contentType: string): Promise<{ url: string; fields: Record<string, string> }>;
     exists(key: string): Promise<boolean>;
     presignDownload(key: string, filename: string, contentType: string): Promise<string>;
+    /** A GET URL a browser app can fetch (no attachment disposition). */
+    presignInline(key: string, contentType: string): Promise<string>;
+    getJson(key: string): Promise<unknown>;
+    putJson(key: string, value: unknown): Promise<void>;
+  };
+  transcriber: {
+    /** Transcribes the object at mediaKey and writes the provider's JSON to outputKey in the media bucket. */
+    start(jobName: string, mediaKey: string, outputKey: string, maxSpeakers: number): Promise<void>;
+    status(jobName: string): Promise<TranscribeJobStatus>;
   };
   enhancer: {
     start(rawKey: string, contentType: string, trackId: string): Promise<{ enhancedKey: string; failureKey: string }>;
@@ -80,10 +101,28 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
   return updated;
 }
 
+const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
+
+/** A TRANSCRIBING track is finished once Transcribe completes (normalize its output once) or fails. */
+async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
+  if (track.transcriptStatus !== "TRANSCRIBING" || !track.transcriptJob) return track;
+  const job = await deps.transcriber.status(track.transcriptJob);
+  if (job === "IN_PROGRESS") return track;
+  if (job === "COMPLETED") {
+    await deps.storage.putJson(transcriptKey(track, "words.json"), normalizeTranscript(await deps.storage.getJson(transcriptKey(track, "provider.json"))));
+  }
+  const updated: Track = { ...track, transcriptStatus: job === "COMPLETED" ? "READY" : "FAILED" };
+  await deps.tracks.put(updated);
+  return updated;
+}
+
 async function view(deps: Deps, track: Track) {
-  const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, ...shown } = track;
+  const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, ...shown } = track;
   return {
     ...shown,
+    transcriptStatus: track.transcriptStatus ?? "NONE",
+    transcriptUrl: track.transcriptStatus === "READY"
+      ? await deps.storage.presignInline(transcriptKey(track, "words.json"), "application/json") : undefined,
     rawUrl: track.status === "UPLOADING" ? undefined : await deps.storage.presignDownload(rawKey, track.filename, track.contentType),
     enhancedUrl: track.status === "ENHANCED" && enhancedKey
       ? await deps.storage.presignDownload(enhancedKey, enhancedName(track.filename), "audio/flac") : undefined,
@@ -117,7 +156,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
-      return json(200, { track: await view(deps, await refresh(deps, track)) });
+      return json(200, { track: await view(deps, await refreshTranscript(deps, await refresh(deps, track))) });
     }
     case "POST /tracks/{trackId}/enhance": {
       const found = await deps.tracks.get(userId, trackId);
@@ -127,6 +166,18 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
       const started = await deps.enhancer.start(track.rawKey, track.contentType, track.trackId);
       const updated: Track = { ...track, status: "ENHANCING", ...started };
+      await deps.tracks.put(updated);
+      return json(202, { track: await view(deps, updated) });
+    }
+    case "POST /tracks/{trackId}/transcribe": {
+      const found = await deps.tracks.get(userId, trackId);
+      if (!found) return error(404, "Track not found.");
+      const track = await refreshTranscript(deps, found);
+      if (track.transcriptStatus === "TRANSCRIBING") return json(202, { track: await view(deps, track) });
+      if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
+      const transcriptJob = `${track.trackId}-${deps.newId()}`;
+      await deps.transcriber.start(transcriptJob, track.rawKey, transcriptKey(track, "provider.json"), MAX_SPEAKERS);
+      const updated: Track = { ...track, transcriptStatus: "TRANSCRIBING", transcriptJob };
       await deps.tracks.put(updated);
       return json(202, { track: await view(deps, updated) });
     }

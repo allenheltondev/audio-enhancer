@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { InvokeEndpointAsyncCommand, SageMakerRuntimeClient } from "@aws-sdk/client-sagemaker-runtime";
+import { TranscribeClient, GetTranscriptionJobCommand, StartTranscriptionJobCommand } from "@aws-sdk/client-transcribe";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -21,6 +22,7 @@ const URL_SECONDS = 900;
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 const s3 = new S3Client({});
 const sagemaker = new SageMakerRuntimeClient({});
+const transcribe = new TranscribeClient({});
 
 function keyOf(location: string | undefined): string {
   const prefix = `s3://${BUCKET}/`;
@@ -57,6 +59,28 @@ const deps: Deps = {
     presignDownload(key, filename, contentType) {
       return getSignedUrl(s3, new GetObjectCommand({ Bucket: BUCKET, Key: key, ResponseContentType: contentType,
         ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` }), { expiresIn: URL_SECONDS });
+    },
+    presignInline(key, contentType) {
+      return getSignedUrl(s3, new GetObjectCommand({ Bucket: BUCKET, Key: key, ResponseContentType: contentType }), { expiresIn: URL_SECONDS });
+    },
+    async getJson(key) {
+      const result = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
+      return JSON.parse((await result.Body?.transformToString()) ?? "null");
+    },
+    async putJson(key, value) {
+      await s3.send(new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: JSON.stringify(value), ContentType: "application/json" }));
+    },
+  },
+  transcriber: {
+    async start(jobName, mediaKey, outputKey, maxSpeakers) {
+      await transcribe.send(new StartTranscriptionJobCommand({ TranscriptionJobName: jobName, LanguageCode: "en-US",
+        Media: { MediaFileUri: `s3://${BUCKET}/${mediaKey}` }, OutputBucketName: BUCKET, OutputKey: outputKey,
+        Settings: { ShowSpeakerLabels: true, MaxSpeakerLabels: maxSpeakers } }));
+    },
+    async status(jobName) {
+      const result = await transcribe.send(new GetTranscriptionJobCommand({ TranscriptionJobName: jobName }));
+      const status = result.TranscriptionJob?.TranscriptionJobStatus;
+      return status === "COMPLETED" ? "COMPLETED" : status === "FAILED" ? "FAILED" : "IN_PROGRESS";
     },
   },
   enhancer: {

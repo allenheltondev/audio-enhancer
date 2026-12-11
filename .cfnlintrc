@@ -1,4 +1,0 @@
-# Task 1.3 intentionally gates every Studio bootstrap resource on the live
-# SharedCoreContract custom resource, even where GetAtt also implies ordering.
-ignore_checks:
-  - W3005

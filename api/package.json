@@ -1,0 +1,24 @@
+{
+  "name": "audio-enhancer-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "verify": "npm run typecheck && npm run test"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "3.1135.0",
+    "@aws-sdk/client-s3": "3.1135.0",
+    "@aws-sdk/client-sagemaker-runtime": "3.1135.0",
+    "@aws-sdk/lib-dynamodb": "3.1135.0",
+    "@aws-sdk/s3-presigned-post": "3.1135.0",
+    "@aws-sdk/s3-request-presigner": "3.1135.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.1",
+    "esbuild": "0.28.2",
+    "tsx": "4.23.13",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,9 +1,0 @@
-{
-  "container": "WAV",
-  "codec": "PCM",
-  "channels": 1,
-  "sampleRateHz": 44100,
-  "bitDepth": 24,
-  "sampleCount": 44100,
-  "duration": { "numerator": 44100, "denominator": 44100 }
-}

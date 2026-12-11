@@ -1,0 +1,130 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Audio enhancer - Resemble Enhance SageMaker async endpoint that scales to zero
+
+Parameters:
+  Environment: { Type: String, Default: sandbox, AllowedPattern: '^[a-z0-9-]+$' }
+  MediaBucketName: { Type: String }
+  ImageUri: { Type: String }
+  ImageTag: { Type: String, AllowedPattern: '^[A-Za-z0-9-]+$', Description: Makes model and config names unique per image }
+
+Resources:
+  EndpointRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: sagemaker.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: runtime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [ecr:GetAuthorizationToken, cloudwatch:PutMetricData]
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/audio-enhancer-${Environment}
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/sagemaker/*
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${MediaBucketName}/raw/*
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${MediaBucketName}/enhanced/*
+                  - !Sub arn:${AWS::Partition}:s3:::${MediaBucketName}/failed/*
+
+  Model:
+    Type: AWS::SageMaker::Model
+    Properties:
+      ModelName: !Sub audio-enhancer-${Environment}-${ImageTag}
+      ExecutionRoleArn: !GetAtt EndpointRole.Arn
+      PrimaryContainer:
+        Image: !Ref ImageUri
+
+  EndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Properties:
+      EndpointConfigName: !Sub audio-enhancer-${Environment}-${ImageTag}
+      AsyncInferenceConfig:
+        ClientConfig: { MaxConcurrentInvocationsPerInstance: 1 }
+        OutputConfig:
+          S3OutputPath: !Sub s3://${MediaBucketName}/enhanced/
+          S3FailurePath: !Sub s3://${MediaBucketName}/failed/
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !GetAtt Model.ModelName
+          InitialInstanceCount: 1
+          InstanceType: ml.g6.xlarge
+          InitialVariantWeight: 1
+
+  Endpoint:
+    Type: AWS::SageMaker::Endpoint
+    Properties:
+      EndpointName: !Sub audio-enhancer-${Environment}
+      EndpointConfigName: !GetAtt EndpointConfig.EndpointConfigName
+
+  # Scale to zero when idle; the first job after idle waits several minutes for a GPU.
+  ScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      MinCapacity: 0
+      MaxCapacity: 1
+      ResourceId: !Sub endpoint/${Endpoint.EndpointName}/variant/AllTraffic
+      ScalableDimension: sagemaker:variant:DesiredInstanceCount
+      ServiceNamespace: sagemaker
+
+  BacklogTracking:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub audio-enhancer-${Environment}-backlog
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 1
+        ScaleInCooldown: 300
+        ScaleOutCooldown: 60
+        CustomizedMetricSpecification:
+          Namespace: AWS/SageMaker
+          MetricName: ApproximateBacklogSizePerInstance
+          Statistic: Average
+          Dimensions:
+            - { Name: EndpointName, Value: !GetAtt Endpoint.EndpointName }
+
+  ScaleFromZero:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub audio-enhancer-${Environment}-from-zero
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref ScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 60
+        MetricAggregationType: Average
+        StepAdjustments:
+          - { MetricIntervalLowerBound: 0, ScalingAdjustment: 1 }
+
+  BacklogWithoutCapacity:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub audio-enhancer-${Environment}-backlog-from-zero
+      Namespace: AWS/SageMaker
+      MetricName: HasBacklogWithoutCapacity
+      Dimensions:
+        - { Name: EndpointName, Value: !GetAtt Endpoint.EndpointName }
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref ScaleFromZero]
+
+Outputs:
+  EndpointName: { Value: !GetAtt Endpoint.EndpointName }

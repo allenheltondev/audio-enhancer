@@ -1,0 +1,63 @@
+# Audio enhancer
+
+Clean up spoken-word recordings in the style of Descript's Studio Sound: remove noise and room
+echo and regenerate a fuller voice. The enhancement model is
+[Resemble Enhance](https://github.com/resemble-ai/resemble-enhance), pinned to one commit.
+
+| Folder | What it is |
+|---|---|
+| `enhancement/` | The enhancer: a local CLI and the SageMaker container. Whole file in, whole file out. |
+| `api/` | A small Lambda API: upload a recording, start enhancement, poll, download. |
+| `template.yaml` | Bucket, tracks table and the API (SAM). |
+| `enhancement/endpoint.yaml` | SageMaker async GPU endpoint that scales to zero when idle. |
+
+There is no web editor or transcription yet.
+
+## 1. Hear it on your own recordings first
+
+Do this before deploying anything. It tells you whether the model is good enough.
+
+```powershell
+./scripts/setup-local.ps1                      # once; needs uv and ffmpeg
+./scripts/enhance-local.ps1 recordings enhanced
+```
+
+Any format ffmpeg reads works. Output is mono 44.1 kHz 24-bit WAV. Settings worth trying by ear:
+
+- `--nfe` (default 64): quality steps. Lower is faster; listen for what you lose.
+- `--lambd` (default 0.9): how hard to denoise before enhancing. Lower keeps more of the room.
+- `--tau` (default 0.5): higher can sound richer but drifts further from the original voice.
+
+It runs on CPU if there is no GPU, at roughly 2x the audio's length for `--nfe 8` and much slower at 64.
+
+## 2. Deploy
+
+```powershell
+sam build
+sam deploy --guided            # asks for your Cognito UserPoolId and UserPoolClientId
+./scripts/deploy-endpoint.ps1  # builds the GPU image (downloads the model) and creates the endpoint
+```
+
+The endpoint costs nothing while idle, but the first job after idle waits several minutes for a
+GPU instance to start.
+
+## 3. API
+
+Every request needs `Authorization: <Cognito access token>`.
+
+| Request | Result |
+|---|---|
+| `POST /tracks` with `{"filename", "contentType"}` | A track plus `upload.url` and `upload.fields` for a browser form POST to S3 (file field last, 1 GB limit) |
+| `POST /tracks/{trackId}/enhance` | Starts enhancement once the upload is in S3 |
+| `GET /tracks/{trackId}` | Status (`UPLOADING`, `ENHANCING`, `ENHANCED`, `FAILED`) and download links |
+| `GET /tracks` | Your tracks |
+
+Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
+Stereo input is mixed to mono.
+
+## Tests
+
+```powershell
+cd api; npm install; npm run verify            # API logic
+pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
+```

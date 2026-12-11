@@ -1,15 +1,11 @@
 version = 0.1
 
-[sandbox.deploy.parameters]
-stack_name = "studio-bootstrap-sandbox"
+# UserPoolId and UserPoolClientId are asked for on the first `sam deploy --guided`.
+[default.deploy.parameters]
+stack_name = "audio-enhancer-sandbox"
 resolve_s3 = true
 region = "us-east-1"
 capabilities = "CAPABILITY_IAM"
-confirm_changeset = false
-fail_on_empty_changeset = false
-parameter_overrides = "Environment=sandbox Owner=allen CoreStackName=rsc-core StudioOrigins=http://localhost:5173 ExpectedCoreContractVersion=studio-shared-v1"
-tags = "Application=studio Environment=sandbox Owner=allen"
 
-[sandbox.build.parameters]
+[default.build.parameters]
 cached = true
-parallel = true

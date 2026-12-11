@@ -1,0 +1,79 @@
+import { randomUUID } from "node:crypto";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import { GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { InvokeEndpointAsyncCommand, SageMakerRuntimeClient } from "@aws-sdk/client-sagemaker-runtime";
+import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { handle, type Deps, type HttpEvent, type HttpResult, type Track } from "./app.js";
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing configuration: ${name}`);
+  return value;
+}
+const TABLE = required("TRACKS_TABLE");
+const BUCKET = required("MEDIA_BUCKET");
+const ENDPOINT = required("ENHANCEMENT_ENDPOINT");
+const MAX_UPLOAD_BYTES = 1024 ** 3; // SageMaker async inference accepts payloads up to 1 GB
+const URL_SECONDS = 900;
+
+const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
+const s3 = new S3Client({});
+const sagemaker = new SageMakerRuntimeClient({});
+
+function keyOf(location: string | undefined): string {
+  const prefix = `s3://${BUCKET}/`;
+  if (!location?.startsWith(prefix)) throw new Error(`Unexpected SageMaker location: ${location}`);
+  return location.slice(prefix.length);
+}
+
+const deps: Deps = {
+  tracks: {
+    async put(track) { await db.send(new PutCommand({ TableName: TABLE, Item: track })); },
+    async get(userId, trackId) {
+      return (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, trackId } }))).Item as Track | undefined;
+    },
+    async list(userId) {
+      const result = await db.send(new QueryCommand({ TableName: TABLE, KeyConditionExpression: "userId = :u",
+        ExpressionAttributeValues: { ":u": userId } }));
+      return ((result.Items ?? []) as Track[]).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+  },
+  storage: {
+    async presignUpload(key, contentType) {
+      const { url, fields } = await createPresignedPost(s3, { Bucket: BUCKET, Key: key, Expires: URL_SECONDS,
+        Fields: { "Content-Type": contentType },
+        Conditions: [["content-length-range", 1, MAX_UPLOAD_BYTES], ["eq", "$Content-Type", contentType]] });
+      return { url, fields };
+    },
+    async exists(key) {
+      try { await s3.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key })); return true; }
+      catch (error) {
+        if (error instanceof Error && (error.name === "NotFound" || error.name === "NoSuchKey")) return false;
+        throw error;
+      }
+    },
+    presignDownload(key, filename, contentType) {
+      return getSignedUrl(s3, new GetObjectCommand({ Bucket: BUCKET, Key: key, ResponseContentType: contentType,
+        ResponseContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(filename)}` }), { expiresIn: URL_SECONDS });
+    },
+  },
+  enhancer: {
+    async start(rawKey, contentType, trackId) {
+      const result = await sagemaker.send(new InvokeEndpointAsyncCommand({ EndpointName: ENDPOINT,
+        InputLocation: `s3://${BUCKET}/${rawKey}`, ContentType: contentType, InferenceId: trackId, InvocationTimeoutSeconds: 3600 }));
+      return { enhancedKey: keyOf(result.OutputLocation), failureKey: keyOf(result.FailureLocation) };
+    },
+  },
+  newId: randomUUID,
+  now: () => new Date().toISOString(),
+};
+
+export async function handler(event: HttpEvent): Promise<HttpResult> {
+  try { return await handle(deps, event); }
+  catch (error) {
+    console.error(error);
+    return { statusCode: 500, headers: { "content-type": "application/json" }, body: JSON.stringify({ message: "Internal error." }) };
+  }
+}

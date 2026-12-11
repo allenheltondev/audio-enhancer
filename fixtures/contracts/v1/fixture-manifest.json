@@ -1,7 +1,0 @@
-{
-  "schemaVersion": "studio-contract-fixtures/1",
-  "fixtures": [
-    { "kind": "processing-profile", "path": "valid/processing-profile-pending.json" },
-    { "kind": "media-facts", "path": "valid/media-facts.json" }
-  ]
-}

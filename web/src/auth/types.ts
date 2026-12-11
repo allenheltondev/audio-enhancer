@@ -1,16 +1,17 @@
-export interface User {
-  /** What to show in the header: email or username. */
-  name: string;
-}
+import type { ComponentType, ReactNode } from "react";
+import type { AuthState } from "@readysetcloud/ui/auth";
 
+/** Which signed-out screen to show. */
+export type AuthScreen = "login" | "signup" | "forgot-password";
+
+/**
+ * Sign-in, as the app uses it: the shared Ready, Set, Cloud auth (@readysetcloud/ui/auth), or the
+ * mock's stand-in with the same shape.
+ */
 export interface Auth {
-  /** Finishes a sign-in redirect if the URL carries one. Call once before rendering. */
-  init(): Promise<void>;
-  /** The signed-in user, or null. Stable between changes, for useSyncExternalStore. */
-  getUser(): User | null;
-  subscribe(listener: () => void): () => void;
-  /** A valid access token, refreshing it if needed. Rejects (and signs out) if that fails. */
-  getAccessToken(): Promise<string>;
-  signIn(): void;
-  signOut(): void;
+  /** Mounted once around the app. */
+  Provider: ComponentType<{ children: ReactNode }>;
+  useAuth(): AuthState;
+  /** What a signed-out visitor sees. `onDone` runs once they are signed in. */
+  SignIn: ComponentType<{ screen: AuthScreen; onDone(): void }>;
 }

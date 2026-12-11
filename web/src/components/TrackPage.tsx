@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Button, Card, Container, EmptyState, ErrorState, Skeleton, Spinner } from "@readysetcloud/ui";
 import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
@@ -9,7 +10,7 @@ import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
 import { useEdits } from "../transcript/useEdits";
 import { ExportPanel } from "./ExportPanel";
-import { AlertIcon, BackIcon, CheckIcon, PenIcon, SparkleIcon, Spinner, TextIcon } from "./icons";
+import { BackIcon, CheckIcon, PenIcon, SparkleIcon, TextIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
@@ -54,58 +55,60 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
 
   return (
     <>
-      <main className="page track-page">
-        <a className="back" href="#/"><BackIcon /> All recordings</a>
-        {loadError && !track ? (
-          <div className="empty"><AlertIcon /> {loadError} <button className="link-button" onClick={() => void reload()}>Retry</button></div>
-        ) : !track ? (
-          <div className="title-skeleton skeleton" />
-        ) : (
-          <>
-            <h1 className="track-title">{track.filename}</h1>
-            <p className="track-meta">Uploaded {formatDate(track.createdAt).replace(/^Just now$/, "just now")}</p>
+      <main>
+        <Container className="page track-page">
+          <a className="back-link" href="#/"><BackIcon /> All recordings</a>
+          {loadError && !track ? (
+            <ErrorState heading="Couldn't load this recording" message={loadError} action={{ label: "Retry", onClick: () => void reload() }} />
+          ) : !track ? (
+            <Skeleton width="60%" height="2.25rem" />
+          ) : (
+            <>
+              <h1 className="page-title track-title">{track.filename}</h1>
+              <p className="mt-1 text-sm text-muted-foreground">Uploaded {formatDate(track.createdAt).replace(/^Just now$/, "just now")}</p>
 
-            <div className="jobs">
-              <EnhanceCard track={track} pending={!!pending.enhance} error={actionError.enhance} run={run} />
-              <TranscribeCard track={track} pending={!!pending.transcribe} error={actionError.transcribe} run={run}
-                proofreadPending={!!(pending.proofread || pending.revertProofread)} proofreadError={actionError.proofread ?? actionError.revertProofread} />
-            </div>
+              <div className="jobs">
+                <EnhanceCard track={track} pending={!!pending.enhance} error={actionError.enhance} run={run} />
+                <TranscribeCard track={track} pending={!!pending.transcribe} error={actionError.transcribe} run={run}
+                  proofreadPending={!!(pending.proofread || pending.revertProofread)} proofreadError={actionError.proofread ?? actionError.revertProofread} />
+              </div>
 
-            {track.rawUrl && (
-              <ExportPanel track={track} cuts={edits.cuts} saveState={edits.saveState}
-                pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)} />
-            )}
+              {track.rawUrl && (
+                <ExportPanel track={track} cuts={edits.cuts} saveState={edits.saveState}
+                  pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)} />
+              )}
 
-            {track.transcriptStatus === "READY" && (
-              transcript.error ? (
-                <div className="empty"><AlertIcon /> {transcript.error} <button className="link-button" onClick={transcript.retry}>Retry</button></div>
-              ) : words ? (
-                words.length ? (
-                  <>
-                    <EditBar canUndo={edits.canUndo} canRedo={edits.canRedo}
-                      undo={() => { setNotice(undefined); undo(); }} redo={() => { setNotice(undefined); redo(); }}
-                      fillers={remainingFillers.length} notice={notice}
-                      removeFillers={() => {
-                        if (edits.remove(remainingFillers)) {
-                          setNotice(`Removed ${remainingFillers.length} filler word${remainingFillers.length > 1 ? "s" : ""}.`);
-                        }
-                      }}
-                      saveState={edits.saveState} retrySave={edits.retrySave} />
-                    <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} deleted={edits.deleted}
-                      onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
-                      onEdit={(action, first, last) => {
-                        setNotice(undefined);
-                        const range = Array.from({ length: last - first + 1 }, (_, k) => first + k);
-                        if (action === "delete") edits.remove(range);
-                        else edits.restore(range);
-                      }} />
-                  </>
-                ) : <div className="empty">No speech was found in this recording.</div>
-              ) : <TranscriptSkeleton />
-            )}
-            {track.transcriptStatus === "TRANSCRIBING" && <TranscriptSkeleton />}
-          </>
-        )}
+              {track.transcriptStatus === "READY" && (
+                transcript.error ? (
+                  <ErrorState heading="Couldn't load the transcript" message={transcript.error} action={{ label: "Retry", onClick: transcript.retry }} />
+                ) : words ? (
+                  words.length ? (
+                    <>
+                      <EditBar canUndo={edits.canUndo} canRedo={edits.canRedo}
+                        undo={() => { setNotice(undefined); undo(); }} redo={() => { setNotice(undefined); redo(); }}
+                        fillers={remainingFillers.length} notice={notice}
+                        removeFillers={() => {
+                          if (edits.remove(remainingFillers)) {
+                            setNotice(`Removed ${remainingFillers.length} filler word${remainingFillers.length > 1 ? "s" : ""}.`);
+                          }
+                        }}
+                        saveState={edits.saveState} retrySave={edits.retrySave} />
+                      <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} deleted={edits.deleted}
+                        onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
+                        onEdit={(action, first, last) => {
+                          setNotice(undefined);
+                          const range = Array.from({ length: last - first + 1 }, (_, k) => first + k);
+                          if (action === "delete") edits.remove(range);
+                          else edits.restore(range);
+                        }} />
+                    </>
+                  ) : <Card><EmptyState icon={<TextIcon size={28} />} title="No speech was found in this recording." /></Card>
+                ) : <TranscriptSkeleton />
+              )}
+              {track.transcriptStatus === "TRANSCRIBING" && <TranscriptSkeleton />}
+            </>
+          )}
+        </Container>
       </main>
       <audio ref={player.audioRef} preload="auto" />
       <PlayerBar player={player} cuts={edits.cuts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
@@ -116,67 +119,68 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
 
 interface CardProps { track: Track; pending: boolean; error?: string; run(action: Action): void }
 
+/** One line of a job's state: an icon (or spinner) and what is happening. */
+function JobState({ icon, tone, children }: { icon?: React.ReactNode; tone?: "working" | "done" | "fixed"; children: React.ReactNode }) {
+  return <p className={`job-state${tone ? ` job-state-${tone}` : ""}`} role={tone === "working" ? "status" : undefined}>{icon}<span>{children}</span></p>;
+}
+
 function EnhanceCard({ track, pending, error, run }: CardProps) {
   const button = (label: string) => (
-    <button className="button primary" disabled={pending} onClick={() => run("enhance")}>
-      {pending ? <Spinner /> : <SparkleIcon />} {label}
-    </button>
+    <Button loading={pending} onClick={() => run("enhance")}>{!pending && <SparkleIcon />} {label}</Button>
   );
   return (
-    <section className="job" aria-label="Enhancement">
-      <h2><SparkleIcon /> Studio sound</h2>
+    <Card className="job" role="region" aria-label="Enhancement">
+      <h2 className="card-title job-title"><SparkleIcon /> Studio sound</h2>
       {track.status === "ENHANCING" ? (
-        <p className="job-state working" role="status">
-          <Spinner /> <span><strong>Enhancing.</strong> This can take several minutes, longer if a GPU has to start up first. You can leave this page and come back.</span>
-        </p>
+        <JobState tone="working" icon={<Spinner />}>
+          <strong>Enhancing.</strong> This can take several minutes, longer if a GPU has to start up first. You can leave this page and come back.
+        </JobState>
       ) : track.status === "ENHANCED" ? (
-        <p className="job-state done"><CheckIcon /> <span>Enhanced. Switch between <em>Original</em> and <em>Enhanced</em> in the player to compare.</span></p>
+        <JobState tone="done" icon={<CheckIcon />}>Enhanced. Switch between <em>Original</em> and <em>Enhanced</em> in the player to compare.</JobState>
       ) : track.status === "FAILED" ? (
         <>
-          <p className="job-state failed"><AlertIcon /> <span>Enhancement failed. Trying again often works.</span></p>
+          <Alert variant="error">Enhancement failed. Trying again often works.</Alert>
           {button("Try again")}
         </>
       ) : (
         <>
-          <p className="job-state">{track.rawUrl ? "Remove noise and room echo, and rebuild a fuller voice." : "Waiting for the upload to finish."}</p>
+          <JobState>{track.rawUrl ? "Remove noise and room echo, and rebuild a fuller voice." : "Waiting for the upload to finish."}</JobState>
           {button("Enhance")}
         </>
       )}
-      {error && <p className="job-error" role="alert">{error}</p>}
-    </section>
+      {error && <Alert variant="error">{error}</Alert>}
+    </Card>
   );
 }
 
 function TranscribeCard({ track, pending, error, run, proofreadPending, proofreadError }: CardProps & { proofreadPending: boolean; proofreadError?: string }) {
   const button = (label: string) => (
-    <button className="button" disabled={pending} onClick={() => run("transcribe")}>
-      {pending ? <Spinner /> : <TextIcon />} {label}
-    </button>
+    <Button variant="secondary" loading={pending} onClick={() => run("transcribe")}>{!pending && <TextIcon />} {label}</Button>
   );
   const status = track.transcriptStatus;
   return (
-    <section className="job" aria-label="Transcript">
-      <h2><TextIcon /> Transcript</h2>
+    <Card className="job" role="region" aria-label="Transcript">
+      <h2 className="card-title job-title"><TextIcon /> Transcript</h2>
       {status === "TRANSCRIBING" ? (
-        <p className="job-state working" role="status"><Spinner /> <span><strong>Transcribing.</strong> This usually takes a minute or two.</span></p>
+        <JobState tone="working" icon={<Spinner />}><strong>Transcribing.</strong> This usually takes a minute or two.</JobState>
       ) : status === "READY" ? (
         <>
-          <p className="job-state done"><CheckIcon /> <span>Ready. Click any word to jump to it; select words and press Delete to cut them.</span></p>
+          <JobState tone="done" icon={<CheckIcon />}>Ready. Click any word to jump to it; select words and press Delete to cut them.</JobState>
           <Proofreading track={track} pending={proofreadPending} error={proofreadError} run={run} />
         </>
       ) : status === "FAILED" ? (
         <>
-          <p className="job-state failed"><AlertIcon /> <span>Transcription failed.</span></p>
+          <Alert variant="error">Transcription failed.</Alert>
           {button("Try again")}
         </>
       ) : (
         <>
-          <p className="job-state">Get a word-by-word transcript that follows along as you listen.</p>
+          <JobState>Get a word-by-word transcript that follows along as you listen.</JobState>
           {button("Transcribe")}
         </>
       )}
-      {error && <p className="job-error" role="alert">{error}</p>}
-    </section>
+      {error && <Alert variant="error">{error}</Alert>}
+    </Card>
   );
 }
 
@@ -184,36 +188,37 @@ function TranscribeCard({ track, pending, error, run, proofreadPending, proofrea
 function Proofreading({ track, pending, error, run }: CardProps) {
   const status = track.proofreadStatus;
   const n = track.corrections;
-  const again = <button className="link-button" disabled={pending} onClick={() => run("proofread")}>Proofread again</button>;
+  const action = (label: string, which: Action) => (
+    <Button variant="ghost" size="sm" disabled={pending} onClick={() => run(which)}>{label}</Button>
+  );
   return (
-    <div className="proofread" aria-label="Proofreading">
+    <div className="proofread" role="group" aria-label="Proofreading">
       {status === "RUNNING" ? (
-        <p className="job-state working" role="status">
-          <Spinner /> <span><strong>Proofreading…</strong> Fixing names and terms Transcribe misheard. You can keep editing.</span>
-        </p>
+        <JobState tone="working" icon={<Spinner />}>
+          <strong>Proofreading…</strong> Fixing names and terms Transcribe misheard. You can keep editing.
+        </JobState>
       ) : status === "DONE" ? (
         <>
-          <p className="job-state" role="status">
-            <PenIcon /> <span>{n
-              ? <><strong>{n} correction{n > 1 ? "s" : ""}</strong>, underlined in the transcript. Hover one to see what Transcribe heard.</>
-              : "Proofread: nothing needed correcting."}</span>
-          </p>
+          <JobState tone="fixed" icon={<PenIcon />}>{n
+            ? <><strong>{n} correction{n > 1 ? "s" : ""}</strong>, underlined in the transcript. Hover one to see what Transcribe heard.</>
+            : "Proofread: nothing needed correcting."}</JobState>
           <div className="proofread-actions">
-            {n > 0 && <button className="link-button" disabled={pending} onClick={() => run("revertProofread")}>Revert all</button>}
-            {again}
+            {n > 0 && action("Revert all", "revertProofread")}
+            {action("Proofread again", "proofread")}
           </div>
         </>
       ) : status === "FAILED" ? (
-        <p className="job-state failed" role="status">
-          <AlertIcon /> <span>Proofreading failed. <button className="link-button" disabled={pending} onClick={() => run("proofread")}>Try again</button></span>
-        </p>
+        <>
+          <Alert variant="error">Proofreading failed.</Alert>
+          <div className="proofread-actions">{action("Try again", "proofread")}</div>
+        </>
       ) : (
-        <p className="job-state">
-          <PenIcon /> <span>Fix misheard names and terms using the whole recording. <button className="link-button" disabled={pending}
-            onClick={() => run("proofread")}>Proofread</button></span>
-        </p>
+        <>
+          <JobState tone="fixed" icon={<PenIcon />}>Fix misheard names and terms using the whole recording.</JobState>
+          <div className="proofread-actions">{action("Proofread", "proofread")}</div>
+        </>
       )}
-      {error && <p className="job-error" role="alert">{error}</p>}
+      {error && <Alert variant="error">{error}</Alert>}
     </div>
   );
 }
@@ -222,7 +227,7 @@ function TranscriptSkeleton() {
   return (
     <div className="transcript" aria-hidden="true">
       {[92, 100, 76, 0, 88, 64].map((width, i) => (
-        width ? <div key={i} className="line skeleton" style={{ width: `${width}%` }} /> : <div key={i} className="gap" />
+        width ? <Skeleton key={i} className="my-4" width={`${width}%`} height="1rem" /> : <div key={i} className="h-6" />
       ))}
     </div>
   );

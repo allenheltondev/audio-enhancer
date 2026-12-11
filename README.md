@@ -134,7 +134,9 @@ and the template to trade quality for cost.
 following along. Delete words in the transcript (select them, then Delete) to cut them from playback;
 deleted words stay visible struck through and can be restored, and edits save automatically. Words
 proofreading corrected are underlined; hover or focus one to see what Transcribe heard and revert it.
-Export renders the edits to an MP3 or WAV with captions. Try it without AWS first, against an in-browser fake API with sample audio:
+Export renders the edits to an MP3 or WAV with captions. It is built on the shared Ready, Set, Cloud
+design system and sign-in, [`@readysetcloud/ui`](https://www.npmjs.com/package/@readysetcloud/ui).
+Try it without AWS first, against an in-browser fake API and sign-in with sample audio:
 
 ```powershell
 cd web; npm install
@@ -144,12 +146,22 @@ npm run dev:mock               # http://localhost:5173
 In mock mode the sample transcript comes back with a few seeded Transcribe mistakes ("micro phone",
 "quite room") that a simulated proofreading run fixes a few seconds later.
 
-Against your deployment, copy `web/.env.example` to `web/.env.local` and fill in the stack's
-`ApiUrl`, your Cognito hosted UI domain and app client id, then `npm run dev`. The app client must
-be public (no secret), allow the authorization code grant with the `openid` and `email` scopes, and
-list `http://localhost:5173/` as both a callback and a sign-out URL. `npm run build` writes a static
-site to `web/dist`; add its origin to `AllowedOrigins` and to the app client's URLs.
-`cd web; npm run verify` typechecks, runs the unit tests and builds.
+Sign-in is the shared Ready, Set, Cloud one: the package's sign-in, sign-up and password reset forms
+against the shared Cognito user pool, with the session kept in `localStorage` (`rsc:auth`), so someone
+already signed in to another RSC app on the same origin (or on `*.readysetcloud.io`) is signed in
+here too. There is no hosted UI to set up. The app sends the Cognito **ID token** as the API's bearer
+token, so the API's authorizer must accept ID tokens issued to the app's client.
+
+Against your deployment, copy `web/.env.example` to `web/.env.local` and fill in:
+
+| Variable | Value |
+| --- | --- |
+| `VITE_API_URL` | The stack's `ApiUrl` output |
+| `VITE_COGNITO_REGION` | The shared user pool's region (the prefix of its id, e.g. `us-east-1`) |
+| `VITE_COGNITO_CLIENT_ID` | This app's client in the shared pool: public (no secret), with the `USER_PASSWORD_AUTH` and `REFRESH_TOKEN_AUTH` flows enabled |
+
+then `npm run dev`. `npm run build` writes a static site to `web/dist`; add its origin to
+`AllowedOrigins`. `cd web; npm run verify` typechecks, runs the unit tests and builds.
 
 ## Tests
 

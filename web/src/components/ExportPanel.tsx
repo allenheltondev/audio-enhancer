@@ -1,10 +1,11 @@
 // Export: render the saved edits to an MP3 or WAV (plus captions when there is a transcript) and download it.
 import { useState } from "react";
+import { Alert, Button, Card, SegmentedControl, Spinner } from "@readysetcloud/ui";
 import type { Cut, ExportFormat, ExportSource, Track } from "../api/types";
 import type { ExportOptions } from "../api/useTrack";
 import { cutsDigest } from "../transcript/cuts";
 import type { SaveState } from "../transcript/useEdits";
-import { AlertIcon, CheckIcon, DownloadIcon, Spinner } from "./icons";
+import { CheckIcon, DownloadIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 interface Props {
@@ -33,28 +34,21 @@ export function ExportPanel({ track, cuts, saveState, pending, error, start }: P
   const what = latest && `${latest.format.toUpperCase()} from the ${SOURCE_NAMES[latest.source]} audio`;
 
   return (
-    <section className="export-panel" aria-label="Export">
+    <Card className="export-panel" role="region" aria-label="Export">
       <div className="export-row">
-        <h2><DownloadIcon /> Export</h2>
-        <div className="segmented" role="radiogroup" aria-label="File format">
-          {(["mp3", "wav"] as const).map((key) => (
-            <button key={key} role="radio" aria-checked={format === key} className={format === key ? "on" : ""}
-              disabled={running} onClick={() => setFormat(key)}>{key.toUpperCase()}</button>
-          ))}
-        </div>
+        <h2 className="card-title job-title mr-auto"><DownloadIcon /> Export</h2>
+        <SegmentedControl aria-label="File format" value={format} onChange={setFormat}
+          options={(["mp3", "wav"] as const).map((key) => ({ value: key, label: key.toUpperCase(), disabled: running }))} />
         {enhanced && (
-          <div className="segmented" role="radiogroup" aria-label="Audio to export">
-            {(["enhanced", "raw"] as const).map((key) => (
-              <button key={key} role="radio" aria-checked={source === key} className={source === key ? "on" : ""}
-                disabled={running} onClick={() => setSource(key)}>{key === "enhanced" ? "Enhanced" : "Original"}</button>
-            ))}
-          </div>
+          <SegmentedControl aria-label="Audio to export" value={source} onChange={setSource}
+            options={(["enhanced", "raw"] as const).map((key) => ({ value: key, label: key === "enhanced" ? "Enhanced" : "Original", disabled: running }))} />
         )}
-        <button className={`button ${!latest || outdated || latest.status === "FAILED" ? "primary" : ""}`} disabled={pending || running || unsaved}
+        <Button variant={!latest || outdated || latest.status === "FAILED" ? "primary" : "secondary"}
+          loading={pending || running} disabled={unsaved}
           title={unsaved ? "Waiting for your edits to save" : undefined}
           onClick={() => start(enhanced ? { format, source } : { format })}>
-          {pending || running ? <Spinner /> : <DownloadIcon />} {!latest || running ? "Export" : latest.status === "FAILED" ? "Try again" : "Export again"}
-        </button>
+          {!(pending || running) && <DownloadIcon />} {!latest || running ? "Export" : latest.status === "FAILED" ? "Try again" : "Export again"}
+        </Button>
       </div>
 
       {!latest ? (
@@ -62,27 +56,27 @@ export function ExportPanel({ track, cuts, saveState, pending, error, start }: P
           Download the edited recording{track.transcriptStatus === "READY" ? ", with captions," : ""} as one file. It includes your edits as they are when you start it.
         </p>
       ) : running ? (
-        <p className="job-state working" role="status">
+        <p className="job-state job-state-working" role="status">
           <Spinner /> <span><strong>Exporting {what}.</strong> {outdated
             ? "Edits you made after starting are not in it; export again when it finishes."
             : "Long recordings can take a few minutes."}</span>
         </p>
       ) : latest.status === "FAILED" ? (
-        <p className="job-state failed" role="status"><AlertIcon /> <span>The export failed. Trying again often works.</span></p>
+        <Alert variant="error">The export failed. Trying again often works.</Alert>
       ) : (
         <>
-          <p className="job-state done" role="status">
+          <p className="job-state job-state-done" role="status">
             <CheckIcon /> <span>{what}, started {formatDate(latest.startedAt).replace(/^Just now$/, "just now")}.
-              {outdated && <strong className="export-outdated"> Your edits have changed since, so it does not include them. Export again to update it.</strong>}</span>
+              {outdated && <strong className="text-warning-700"> Your edits have changed since, so it does not include them. Export again to update it.</strong>}</span>
           </p>
-          <div className="export-links">
-            {latest.audioUrl && <a className="button" href={latest.audioUrl} download={`${base}-edited.${latest.format}`}><DownloadIcon /> Download audio</a>}
-            {latest.captionsUrl && <a className="button" href={latest.captionsUrl} download={`${base}.srt`}><DownloadIcon /> Download captions</a>}
+          <div className="flex flex-wrap gap-2">
+            {latest.audioUrl && <a className="btn btn-secondary btn-sm" href={latest.audioUrl} download={`${base}-edited.${latest.format}`}><DownloadIcon /> Download audio</a>}
+            {latest.captionsUrl && <a className="btn btn-secondary btn-sm" href={latest.captionsUrl} download={`${base}.srt`}><DownloadIcon /> Download captions</a>}
           </div>
         </>
       )}
-      {saveState === "failed" && <p className="job-error">Your latest edits did not save. Retry saving them before exporting.</p>}
-      {error && <p className="job-error" role="alert">{error}</p>}
-    </section>
+      {saveState === "failed" && <Alert variant="error">Your latest edits did not save. Retry saving them before exporting.</Alert>}
+      {error && <Alert variant="error">{error}</Alert>}
+    </Card>
   );
 }

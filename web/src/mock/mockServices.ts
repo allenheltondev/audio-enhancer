@@ -1,4 +1,4 @@
-// An in-browser stand-in for the API and Cognito, for `npm run dev:mock`. State lives in memory
+// An in-browser stand-in for the API, for `npm run dev:mock`. State lives in memory
 // and resets on reload, except saved transcript edits, which are kept in sessionStorage. Enhancement,
 // transcription, proofreading and export finish after a short simulated delay; a file whose name
 // contains "fail" fails them, to show the error states. Proofreading corrects a few mistakes seeded
@@ -6,7 +6,6 @@
 import type { ApiClient, Cut, Track, Word } from "../api/types";
 import { ApiError, contentTypeOf } from "../api/types";
 import { cutsDigest, deletedFromCuts, toEditedTime } from "../transcript/cuts";
-import type { Auth, User } from "../auth/types";
 import enhancedUrl from "./sample-enhanced.mp3";
 import originalUrl from "./sample-original.mp3";
 import { mockProofread, withTranscribeMistakes } from "./mockProofread";
@@ -222,31 +221,4 @@ function sampleCaptionsUrl(words: readonly Word[], cuts: readonly Cut[]): string
     cues.push(`${cues.length + 1}\n${time(group[0]!.start)} --> ${time(group[group.length - 1]!.end)}\n${group.map((w) => w.text).join(" ")}\n`);
   }
   return URL.createObjectURL(new Blob([cues.join("\n")], { type: "application/x-subrip" }));
-}
-
-export function createMockAuth(): Auth {
-  const KEY = "mock.signedOut";
-  const listeners = new Set<() => void>();
-  const demo: User = { name: "demo@example.com" };
-  let user: User | null = sessionStorage.getItem(KEY) ? null : demo;
-  const set = (next: User | null) => {
-    user = next;
-    if (next) sessionStorage.removeItem(KEY);
-    else sessionStorage.setItem(KEY, "1");
-    listeners.forEach((listener) => listener());
-  };
-  return {
-    async init() {},
-    getUser: () => user,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    async getAccessToken() {
-      if (!user) throw new Error("Not signed in.");
-      return "mock-token";
-    },
-    signIn: () => set(demo),
-    signOut: () => set(null),
-  };
 }

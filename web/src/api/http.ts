@@ -1,4 +1,4 @@
-// The real API client: JSON over fetch with a Cognito access token, and an S3 form POST upload.
+// The real API client: JSON over fetch with a Cognito ID token, and an S3 form POST upload.
 import { ApiError, contentTypeOf, type ApiClient, type Track, type TrackSummary, type Transcript } from "./types";
 
 export function createHttpClient(baseUrl: string, getToken: () => Promise<string>, onUnauthorized: () => void): ApiClient {

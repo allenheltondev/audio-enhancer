@@ -1,0 +1,113 @@
+name: Deploy enhancement endpoint
+
+# Builds the Resemble Enhance image, pushes it to ECR and deploys the SageMaker async endpoint
+# (enhancement/endpoint.yaml). Run by hand: the image is large and the endpoint is a GPU instance, so it is
+# not part of the app deploys. Deploy the app stack to the environment first; this reads its media bucket.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which environment's account to deploy the endpoint to
+        type: choice
+        options: [Staging, Production]
+        default: Staging
+
+concurrency:
+  group: deploy-endpoint-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  APP_STACK_NAME: audio-enhancer
+  # The API calls the endpoint audio-enhancer-<environment>, in lower case.
+  ENVIRONMENT: ${{ inputs.environment == 'Production' && 'production' || 'staging' }}
+
+jobs:
+  deploy:
+    name: endpoint ${{ inputs.environment }}
+    runs-on: ubuntu-latest # the endpoint is an x86_64 GPU instance
+    timeout-minutes: 90
+    environment:
+      name: ${{ inputs.environment }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Free disk space for the image build
+        # The CUDA base image and the baked-in model need more room than a runner has spare.
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: GitHubActions-AudioEnhancer-Endpoint
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve names
+        id: names
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "$APP_STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='MediaBucketName'].OutputValue" --output text)
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "Stack $APP_STACK_NAME has no MediaBucketName output; deploy the app first." >&2
+            exit 1
+          fi
+          REPOSITORY="audio-enhancer-$ENVIRONMENT"
+          REGISTRY="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
+          TAG=$(date -u +%Y%m%d%H%M%S)
+          {
+            echo "bucket=$BUCKET"
+            echo "repository=$REPOSITORY"
+            echo "registry=$REGISTRY"
+            echo "tag=$TAG"
+            echo "image=$REGISTRY/$REPOSITORY:$TAG"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create the ECR repository if it is missing
+        run: |
+          aws ecr describe-repositories --repository-names "${{ steps.names.outputs.repository }}" >/dev/null 2>&1 \
+            || aws ecr create-repository --repository-name "${{ steps.names.outputs.repository }}" >/dev/null
+
+      - name: Build the image
+        run: docker build -t "${{ steps.names.outputs.image }}" enhancement
+
+      - name: Push the image
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${{ steps.names.outputs.registry }}"
+          docker push "${{ steps.names.outputs.image }}"
+
+      - name: Deploy the endpoint
+        run: |
+          aws cloudformation deploy \
+            --template-file enhancement/endpoint.yaml \
+            --stack-name "audio-enhancer-$ENVIRONMENT-endpoint" \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              "Environment=$ENVIRONMENT" \
+              "MediaBucketName=${{ steps.names.outputs.bucket }}" \
+              "ImageUri=${{ steps.names.outputs.image }}" \
+              "ImageTag=${{ steps.names.outputs.tag }}"
+
+      - name: Diagnose failed deploy
+        if: ${{ failure() }}
+        run: |
+          aws cloudformation describe-stack-events --stack-name "audio-enhancer-$ENVIRONMENT-endpoint" \
+            --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[Timestamp,LogicalResourceId,ResourceType,ResourceStatus,ResourceStatusReason]" \
+            --output text | head -40 || true
+
+      - name: Write deployment summary
+        run: |
+          {
+            echo "## Enhancement endpoint (${{ inputs.environment }})"
+            echo
+            echo "- **Endpoint:** \`audio-enhancer-$ENVIRONMENT\`"
+            echo "- **Image:** \`${{ steps.names.outputs.image }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

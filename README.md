@@ -75,9 +75,13 @@ One-time prerequisites:
   its own ACM certificates in that zone. CloudFront only accepts certificates from `us-east-1`, which is
   why the stack and the workflow are pinned to that region.
 - Bedrock model access for `ProofreadModel`, as above.
-- The SageMaker endpoint (`enhancement/endpoint.yaml`), deployed by hand and not by this workflow. The API
-  calls the endpoint named `audio-enhancer-<Environment>`, so for production it must be deployed with
-  `Environment=production`. Until it exists, enhancement fails and the rest of the app works.
+- The SageMaker endpoint (`enhancement/endpoint.yaml`), which the app deploys do not touch. Run the
+  **Deploy enhancement endpoint** workflow (`.github/workflows/deploy-endpoint.yml`) by hand and pick the
+  environment: it builds the image, pushes it to ECR and deploys the endpoint `audio-enhancer-<environment>`.
+  It needs the deploy role to also allow SageMaker, Application Auto Scaling, CloudWatch alarms and the
+  `audio-enhancer-<environment>` ECR repository, and the account needs a SageMaker quota of at least one
+  `ml.g6.xlarge` for endpoint usage. Until the endpoint exists, the app says enhancement is not available and
+  everything else works.
 
 GitHub settings (repo *Settings*, then *Environments*, then `Production`):
 

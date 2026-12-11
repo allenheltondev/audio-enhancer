@@ -27,10 +27,10 @@ Parameters:
     Description: Claude model in Amazon Bedrock (bedrock-mantle model ID) that proofreads transcripts. The account needs access to it.
   BookedApiUrl:
     Type: String
-    Default: ''
+    Default: none
     Description: >-
-      Optional base URL of the Booked API (e.g. https://api.booked.readysetcloud.io). When set, a track can be linked to the
-      blog post it narrates and proofreading checks the transcript against the post. Empty turns the feature off.
+      Base URL of the Booked API (e.g. https://api.booked.readysetcloud.io), or "none". When set, a track can be linked to
+      the blog post it narrates and proofreading checks the transcript against the post. "none" turns the feature off.
 
 # Both must be set for the custom domain resources to deploy; one without the other is a no-op, not a deploy error.
 Conditions:

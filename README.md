@@ -189,10 +189,11 @@ way, with a glossary built just for those chunks.
 Booked is called by the API, server-side (Booked's CORS only allows its own dashboard), with the caller's
 own ID token forwarded. To turn it on:
 
-- Set the stack's `BookedApiUrl` parameter (production: the `BOOKED_API_URL` variable above). Empty turns the
-  feature off and the web app hides it.
-- Add this stack's `UserPoolClientId` output to Booked's `TRUSTED_CLIENT_IDS`, so Booked accepts this app's
-  tokens. Until it does, Booked answers 401/403 and the app says "Booked doesn't accept this app's sign-in yet".
+- Set the stack's `BookedApiUrl` parameter (production: the `BOOKED_API_URL` variable above). The default,
+  `none`, turns the feature off and the web app hides it; removing the variable and redeploying turns it off again.
+- Add this stack's `UserPoolClientId` output to Booked's `TRUSTED_CLIENT_IDS`, so Booked lets this app read your
+  posts (it grants content reads only). Until it does, Booked answers 401/403 and the app says "Booked doesn't
+  accept this app's sign-in yet".
 
 ## Run the web app
 

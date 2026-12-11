@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Audio enhancer - the extra permissions its GitHub deploy role needs, beyond what the role already has for
+  the other Ready, Set, Cloud apps: container images for the export worker, and the SageMaker enhancement endpoint.
+
+Parameters:
+  DeployRoleName:
+    Type: String
+    Description: Name (not ARN) of the existing IAM role the GitHub workflows assume, e.g. GithubDeploy
+
+Resources:
+  DeployPermissions:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Lets the GitHub deploy role deploy audio-enhancer's container image and SageMaker endpoint
+      Roles: [!Ref DeployRoleName]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EcrLogin
+            Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          # audioenhancer*: the repository SAM creates for the export worker image (app stack).
+          # audio-enhancer-*: the repository of the enhancement endpoint's image.
+          - Sid: ImageRepositories
+            Effect: Allow
+            Action:
+              - ecr:CreateRepository
+              - ecr:DeleteRepository
+              - ecr:DescribeRepositories
+              - ecr:TagResource
+              - ecr:UntagResource
+              - ecr:ListTagsForResource
+              - ecr:SetRepositoryPolicy
+              - ecr:GetRepositoryPolicy
+              - ecr:DeleteRepositoryPolicy
+              - ecr:BatchCheckLayerAvailability
+              - ecr:InitiateLayerUpload
+              - ecr:UploadLayerPart
+              - ecr:CompleteLayerUpload
+              - ecr:PutImage
+              - ecr:BatchGetImage
+              - ecr:GetDownloadUrlForLayer
+            Resource:
+              - !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/audioenhancer*
+              - !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/audio-enhancer-*
+          - Sid: EnhancementEndpoint
+            Effect: Allow
+            Action:
+              - sagemaker:CreateModel
+              - sagemaker:DeleteModel
+              - sagemaker:DescribeModel
+              - sagemaker:CreateEndpointConfig
+              - sagemaker:DeleteEndpointConfig
+              - sagemaker:DescribeEndpointConfig
+              - sagemaker:CreateEndpoint
+              - sagemaker:UpdateEndpoint
+              - sagemaker:DeleteEndpoint
+              - sagemaker:DescribeEndpoint
+              - sagemaker:AddTags
+              - sagemaker:ListTags
+            Resource: !Sub arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:*/audio-enhancer-*
+          # The endpoint's execution role is created by its stack and handed to SageMaker.
+          - Sid: PassEndpointRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/audio-enhancer-*
+            Condition:
+              StringEquals: { 'iam:PassedToService': sagemaker.amazonaws.com }
+          - Sid: EndpointScaling
+            Effect: Allow
+            Action:
+              - application-autoscaling:RegisterScalableTarget
+              - application-autoscaling:DeregisterScalableTarget
+              - application-autoscaling:DescribeScalableTargets
+              - application-autoscaling:PutScalingPolicy
+              - application-autoscaling:DeleteScalingPolicy
+              - application-autoscaling:DescribeScalingPolicies
+              - cloudwatch:PutMetricAlarm
+              - cloudwatch:DeleteAlarms
+              - cloudwatch:DescribeAlarms
+            Resource: '*'
+          - Sid: ScalingServiceRole
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/sagemaker.application-autoscaling.amazonaws.com/*
+          # Reading the GPU quota and asking for one instance when the account has none.
+          - Sid: GpuQuota
+            Effect: Allow
+            Action:
+              - servicequotas:ListServiceQuotas
+              - servicequotas:GetServiceQuota
+              - servicequotas:RequestServiceQuotaIncrease
+              - servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota
+            Resource: '*'

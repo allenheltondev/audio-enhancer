@@ -78,10 +78,14 @@ One-time prerequisites:
 - The SageMaker endpoint (`enhancement/endpoint.yaml`), which the app deploys do not touch. Run the
   **Deploy enhancement endpoint** workflow (`.github/workflows/deploy-endpoint.yml`) by hand and pick the
   environment: it builds the image, pushes it to ECR and deploys the endpoint `audio-enhancer-<environment>`.
-  It needs the deploy role to also allow SageMaker, Application Auto Scaling, CloudWatch alarms and the
-  `audio-enhancer-<environment>` ECR repository, and the account needs a SageMaker quota of at least one
-  `ml.g6.xlarge` for endpoint usage. Until the endpoint exists, the app says enhancement is not available and
+  It asks AWS for the GPU quota (one `ml.g6.xlarge` for endpoint usage) if the account has none, and stops
+  until that is approved. Until the endpoint exists, the app says enhancement is not available and
   everything else works.
+- The extra permissions the deploy role needs for this app (ECR for the two images, SageMaker, endpoint
+  scaling, the quota request) are in `infra/deploy-permissions.yaml`. Run the **Grant deploy permissions**
+  workflow once per account, and again when that file changes. If the role may not change its own
+  policies, deploy it once with administrator credentials instead:
+  `aws cloudformation deploy --template-file infra/deploy-permissions.yaml --stack-name audio-enhancer-deploy-permissions --capabilities CAPABILITY_IAM --parameter-overrides DeployRoleName=<role name>`
 
 GitHub settings (repo *Settings*, then *Environments*, then `Production`):
 

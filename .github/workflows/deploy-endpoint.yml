@@ -49,6 +49,28 @@ jobs:
           role-session-name: GitHubActions-AudioEnhancer-Endpoint
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Check the GPU quota
+        # The endpoint is one ml.g6.xlarge. An account with a quota of 0 cannot create it, so ask for 1 and stop
+        # here with a clear message, before a long image build.
+        run: |
+          QUOTA=$(aws service-quotas list-service-quotas --service-code sagemaker \
+            --query "Quotas[?QuotaName=='ml.g6.xlarge for endpoint usage'] | [0].[QuotaCode,Value]" --output text)
+          CODE=$(echo "$QUOTA" | cut -f1); VALUE=$(echo "$QUOTA" | cut -f2)
+          echo "ml.g6.xlarge for endpoint usage: quota $VALUE (code $CODE)"
+          if [ -z "$CODE" ] || [ "$CODE" = "None" ]; then
+            echo "::warning::Could not read the SageMaker quota; continuing."
+          elif [ "$(printf '%.0f' "$VALUE")" -lt 1 ]; then
+            PENDING=$(aws service-quotas list-requested-service-quota-change-history-by-quota --service-code sagemaker \
+              --quota-code "$CODE" --query "length(RequestedQuotas[?Status=='PENDING' || Status=='CASE_OPENED'])" --output text)
+            if [ "$PENDING" = "0" ]; then
+              aws service-quotas request-service-quota-increase --service-code sagemaker --quota-code "$CODE" --desired-value 1 >/dev/null
+              echo "::error::This account's quota for ml.g6.xlarge endpoints is 0. An increase to 1 has been requested; run this workflow again once AWS approves it."
+            else
+              echo "::error::This account's quota for ml.g6.xlarge endpoints is 0 and an increase request is still open; run this workflow again once AWS approves it."
+            fi
+            exit 1
+          fi
+
       - name: Resolve names
         id: names
         run: |

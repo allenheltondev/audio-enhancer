@@ -1,0 +1,57 @@
+name: Grant deploy permissions
+
+# Applies infra/deploy-permissions.yaml: the extra permissions this app's deploys need, attached to the role the
+# workflows assume. Run by hand, once per account and again whenever that file changes. The role is changing its
+# own permissions here, so this only works if it may manage IAM policies; otherwise deploy the template once with
+# administrator credentials (the command is in the README).
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which environment's account to apply the permissions in
+        type: choice
+        options: [Staging, Production]
+        default: Staging
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  STACK_NAME: audio-enhancer-deploy-permissions
+
+jobs:
+  apply:
+    name: permissions ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: GitHubActions-AudioEnhancer-Permissions
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Apply
+        run: |
+          # arn:aws:sts::<account>:assumed-role/<role name>/<session> -> <role name>
+          ROLE_NAME=$(aws sts get-caller-identity --query Arn --output text | cut -d/ -f2)
+          aws cloudformation deploy \
+            --template-file infra/deploy-permissions.yaml \
+            --stack-name "$STACK_NAME" \
+            --capabilities CAPABILITY_IAM \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides "DeployRoleName=$ROLE_NAME"
+
+      - name: Diagnose failed deploy
+        if: ${{ failure() }}
+        run: |
+          aws cloudformation describe-stack-events --stack-name "$STACK_NAME" \
+            --query "StackEvents[?contains(ResourceStatus, 'FAILED')].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]" \
+            --output text | head -20 || true

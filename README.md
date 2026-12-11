@@ -11,7 +11,7 @@ echo and regenerate a fuller voice. The enhancement model is
 | `template.yaml` | Bucket, tracks table and the API (SAM). |
 | `enhancement/endpoint.yaml` | SageMaker async GPU endpoint that scales to zero when idle. |
 
-There is no web editor or transcription yet.
+There is no web editor yet.
 
 ## 1. Hear it on your own recordings first
 
@@ -49,11 +49,16 @@ Every request needs `Authorization: <Cognito access token>`.
 |---|---|
 | `POST /tracks` with `{"filename", "contentType"}` | A track plus `upload.url` and `upload.fields` for a browser form POST to S3 (file field last, 1 GB limit) |
 | `POST /tracks/{trackId}/enhance` | Starts enhancement once the upload is in S3 |
-| `GET /tracks/{trackId}` | Status (`UPLOADING`, `ENHANCING`, `ENHANCED`, `FAILED`) and download links |
+| `POST /tracks/{trackId}/transcribe` | Starts an Amazon Transcribe job (en-US, 2 speakers) on the upload; 202, or 409 before the upload exists |
+| `GET /tracks/{trackId}` | Status (`UPLOADING`, `ENHANCING`, `ENHANCED`, `FAILED`), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`) and download links |
 | `GET /tracks` | Your tracks |
 
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
 Stereo input is mixed to mono.
+
+Poll the same way for `transcriptStatus`; when it is `READY`, `transcriptUrl` is a JSON file
+`{"words": [{"text", "start", "end", "confidence", "speaker"?}]}` with times in seconds.
+Media objects expire after 90 days.
 
 ## Tests
 

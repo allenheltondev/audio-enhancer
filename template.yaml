@@ -20,6 +20,14 @@ Resources:
         IgnorePublicAcls: true
         BlockPublicPolicy: true
         RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-raw, Status: Enabled, Prefix: raw/, ExpirationInDays: 90 }
+          - { Id: expire-enhanced, Status: Enabled, Prefix: enhanced/, ExpirationInDays: 90 }
+          - { Id: expire-failed, Status: Enabled, Prefix: failed/, ExpirationInDays: 90 }
+          - { Id: expire-transcripts, Status: Enabled, Prefix: transcripts/, ExpirationInDays: 90 }
+          - { Id: expire-exports, Status: Enabled, Prefix: exports/, ExpirationInDays: 90 }
+          - { Id: abort-incomplete-uploads, Status: Enabled, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 } }
       CorsConfiguration:
         CorsRules:
           - AllowedOrigins: !Ref AllowedOrigins
@@ -78,10 +86,16 @@ Resources:
             - Effect: Allow
               Action: sagemaker:InvokeEndpointAsync
               Resource: !Sub arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/audio-enhancer-${Environment}
+        # Transcribe reads the upload and writes its output with this role's S3 access (S3CrudPolicy above).
+        - Statement:
+            - Effect: Allow
+              Action: [transcribe:StartTranscriptionJob, transcribe:GetTranscriptionJob]
+              Resource: !Sub arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:transcription-job/*
       Events:
         CreateTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: /tracks } }
         ListTracks: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /tracks } }
         GetTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}' } }
+        TranscribeTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/transcribe' } }
         EnhanceTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/enhance' } }
     Metadata:
       BuildMethod: esbuild

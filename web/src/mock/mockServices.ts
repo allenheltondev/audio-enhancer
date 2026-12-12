@@ -286,6 +286,7 @@ export function createMockApi(): ApiClient {
       const post = POSTS.find((p) => p.contentId === contentId);
       if (!post) throw new ApiError(404, "That post was not found in Booked.");
       track.post = { contentId: post.contentId, title: post.title, url: post.url };
+      if (track.words) Object.assign(track, { proofreadStatus: "RUNNING", proofreadDoneAt: Date.now() + PROOFREAD_MS });
       return view(track);
     },
     async unlinkPost(trackId) {

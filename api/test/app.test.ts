@@ -794,7 +794,7 @@ test("booked: lists posts with the caller's own token, and says the feature is o
   assert.equal((await get(w)).bookedEnabled, true);
 });
 
-test("booked: linking stores the post on the track and its spoken text next to the transcript, without rerunning proofreading", async () => {
+test("booked: linking stores the post on the track and its spoken text next to the transcript", async () => {
   const w = bookedWorld();
   await w.call("alice", "POST /tracks", { body: upload });
   const linked = await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } });
@@ -802,7 +802,7 @@ test("booked: linking stores the post on the track and its spoken text next to t
   assert.deepEqual(linked.body.track.post, { contentId: "c-2", title: "Studio sound at home", url: "https://blog.example/studio" });
   assert.deepEqual(w.json.get(scriptKey), { contentId: "c-2", script: "Studio sound\n\nA quiet room, and a mic." });
   assert.deepEqual(w.calls, [{ op: "get c-2", authorization: "Bearer token-of-alice" }]);
-  assert.equal(w.proofreads.length, 0);
+  assert.equal(w.proofreads.length, 0, "no transcript yet: the run after transcription reads the script");
   assert.deepEqual((await get(w)).post, linked.body.track.post);
 
   const unlinked = await w.call("alice", unlinkRoute, { trackId: "track-1" });
@@ -868,6 +868,25 @@ test("booked: with no Booked API URL the feature is off: no posts, no linking, a
 // Off-script audio
 
 const offScriptRoute = "GET /tracks/{trackId}/offscript";
+
+test("booked: linking a post to a transcribed track proofreads again, replacing a run in progress", async () => {
+  const w = await transcribed();
+  w.deps.booked = bookedWorld().deps.booked;
+  await get(w); // notices the finished transcription, which starts the first run
+  const first = w.tracks.get("alice/track-1")!.proofreadJob;
+  assert.equal(w.proofreads.length, 1, "the run that followed transcription, without a post");
+
+  const linked = await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } });
+  assert.equal(linked.status, 200);
+  assert.equal(linked.body.track.proofreadStatus, "RUNNING");
+  assert.equal(w.proofreads.length, 2);
+  const second = w.tracks.get("alice/track-1")!.proofreadJob;
+  assert.notEqual(second, first, "a new job, so the earlier run's result is ignored");
+  assert.deepEqual(w.proofreads[1], { userId: "alice", trackId: "track-1", jobId: second });
+
+  await w.call("alice", unlinkRoute, { trackId: "track-1" });
+  assert.equal(w.proofreads.length, 2, "unlinking does not start one");
+});
 
 test("offscript: flags what the linked post does not have, for the words on screen, and follows new words and posts", async () => {
   const w = bookedWorld();

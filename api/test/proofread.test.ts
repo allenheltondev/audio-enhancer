@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { applyCorrections, checkCorrection, chunkPrompt, CORRECTION_INSTRUCTIONS, GLOSSARY_INSTRUCTIONS, mergeGlossaries, proofread,
   ranges, revertWords, ProofreadError, SCRIPT_INSTRUCTIONS, type Correction, type Model, type ModelRequest } from "../src/proofread.js";
 import { runProofread, type ProofreadDeps } from "../src/proofread-worker.js";
+import { SUGGEST_INSTRUCTIONS } from "../src/suggest.js";
 import { buildSrt } from "../src/captions.js";
 import type { ProofreadJob, Track } from "../src/app.js";
 import type { Word } from "../src/transcript.js";
@@ -14,15 +15,18 @@ const noSleep = async () => {};
 /** A model that answers the glossary pass with a fixed glossary and each chunk with `corrections(request)`. */
 function fakeModel(corrections: (request: ModelRequest, chunk: number) => unknown, glossary: unknown = { summary: "A show.", terms: [] }) {
   const requests: ModelRequest[] = [];
+  const suggest = { requests: [] as ModelRequest[], answer: (): unknown => ({ suggestions: [] }) };
   let chunk = 0;
   const model: Model = {
     async generate(request) {
+      // The worker's suggestion pass, after proofreading; kept apart so the proofreading tests count only their own requests.
+      if (request.instructions === SUGGEST_INSTRUCTIONS) { suggest.requests.push(request); return suggest.answer(); }
       requests.push(request);
       if (request.instructions === GLOSSARY_INSTRUCTIONS) return typeof glossary === "function" ? glossary(request) : glossary;
       return corrections(request, chunk++);
     },
   };
-  return { model, requests };
+  return { model, requests, suggest };
 }
 const answer = (...corrections: Partial<Correction & { reason: string }>[]) => ({ corrections: corrections.map((c) => ({ reason: "", ...c })) });
 
@@ -239,7 +243,7 @@ function workerWorld(track: Partial<Track> = {}) {
   json.set("transcripts/alice/t1/words.raw.json", { words: raw });
   json.set("transcripts/alice/t1/words.json", { words: raw });
   let onModel = async () => {};
-  const { model, requests } = fakeModel(async () => { await onModel(); return answer({ first: 2, last: 3, text: "Airtable" }); });
+  const { model, requests, suggest } = fakeModel(async () => { await onModel(); return answer({ first: 2, last: 3, text: "Airtable" }); });
   const deps: ProofreadDeps = {
     tracks: {
       async get(userId, trackId) { const t = tracks.get(`${userId}/${trackId}`); return t && { ...t }; },
@@ -256,7 +260,7 @@ function workerWorld(track: Partial<Track> = {}) {
     model,
   };
   const job: ProofreadJob = { userId: "alice", trackId: "t1", jobId: "job-1" };
-  return { deps, job, tracks, json, raw, requests, setOnModel: (f: () => Promise<void>) => { onModel = f; } };
+  return { deps, job, tracks, json, raw, requests, suggest, setOnModel: (f: () => Promise<void>) => { onModel = f; } };
 }
 const quiet = { sleep: noSleep, log: () => {} };
 
@@ -272,6 +276,23 @@ test("worker: proofreads the untouched words into words.json and records DONE wi
   assert.equal(tracks.get("alice/t1")?.proofreadStatus, "DONE");
   assert.equal(tracks.get("alice/t1")?.proofreadCorrections, 1);
   assert.equal(tracks.get("alice/t1")?.transcriptRevision, 1);
+});
+
+test("worker: suggests edits on the proofread words, stored by time; a failure there still records DONE", async () => {
+  const { deps, job, tracks, json, suggest } = workerWorld();
+  // Proofread words: we love Airtable a lot (Airtable spans the raw words 2..3, so 2.0 to 3.8).
+  suggest.answer = () => ({ suggestions: [{ first: 2, last: 3, kind: "false_start", reason: "Restarts" }] });
+  assert.equal(await runProofread(deps, job, quiet), "DONE");
+  assert.match(suggest.requests[0]!.prompt, /2 Airtable\n3 a\n4 lot/, "the suggestion pass reads the corrected words");
+  assert.deepEqual(json.get("transcripts/alice/t1/suggestions.json"), { suggestions: [{ start: 2, end: 4.8, kind: "false_start", reason: "Restarts" }] });
+
+  const again = workerWorld();
+  again.json.set("transcripts/alice/t1/suggestions.json", { suggestions: [{ start: 0, end: 1, kind: "aside", reason: "old" }] });
+  again.suggest.answer = () => { throw new Error("throttled"); };
+  assert.equal(await runProofread(again.deps, again.job, quiet), "DONE");
+  assert.deepEqual(again.json.get("transcripts/alice/t1/suggestions.json"), { suggestions: [] }, "stale suggestions do not outlive the words they were for");
+  assert.equal(again.tracks.get("alice/t1")?.proofreadCorrections, 1);
+  assert.equal(tracks.get("alice/t1")?.proofreadStatus, "DONE");
 });
 
 test("worker: avoids merges that would split the user's cuts", async () => {

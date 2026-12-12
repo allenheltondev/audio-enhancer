@@ -930,6 +930,19 @@ test("booked: a recording started from a post is linked before any audio arrives
   assert.equal((await off.call("alice", "GET /tracks")).body.bookedEnabled, false);
 });
 
+test("suggestions: read from what the proofreading worker stored, and only for a finished run", async () => {
+  const w = await transcribed();
+  const route = "GET /tracks/{trackId}/suggestions";
+  assert.equal((await w.call("bob", route, { trackId: "track-1" })).status, 404);
+  assert.deepEqual((await w.call("alice", route, { trackId: "track-1" })).body.suggestions, [], "none before a run finishes");
+  const stored = [{ start: 1, end: 2.5, kind: "false_start", reason: "Restarts" }];
+  w.json.set("transcripts/alice/track-1/suggestions.json", { suggestions: stored });
+  assert.deepEqual((await w.call("alice", route, { trackId: "track-1" })).body.suggestions, [], "a run in progress has not written its own yet");
+  w.tracks.set("alice/track-1", { ...w.tracks.get("alice/track-1")!, transcriptStatus: "READY", proofreadStatus: "DONE", transcriptRevision: 4 });
+  const done = await w.call("alice", route, { trackId: "track-1" });
+  assert.deepEqual(done.body, { transcriptRevision: 4, suggestions: stored });
+});
+
 test("offscript: flags what the linked post does not have, for the words on screen, and follows new words and posts", async () => {
   const w = bookedWorld();
   await w.call("alice", "POST /tracks", { body: upload });

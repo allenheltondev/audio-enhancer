@@ -221,6 +221,7 @@ Resources:
         LinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/tracks/{trackId}/post' } }
         UnlinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/post' } }
         OffScript: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/offscript' } }
+        Suggestions: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/suggestions' } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:

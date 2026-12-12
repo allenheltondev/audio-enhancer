@@ -238,6 +238,17 @@ export function createMockApi(): ApiClient {
       sessionStorage.setItem(editsKey(trackId), JSON.stringify({ cuts: track.cuts, inserts: track.inserts }));
       return view(track);
     },
+    async getSuggestions(trackId) {
+      await wait(300);
+      const track = find(trackId);
+      const raw = RAW_WORDS as Word[];
+      // What the model would find in the sample: a false start ("The trick is not,") and an aside ("Hold on, ... real quick.").
+      const suggestions = track.proofreadStatus === "DONE" && track.words ? [
+        { start: raw[23]!.start, end: raw[26]!.end, kind: "false_start" as const, reason: "Restarts the sentence" },
+        { start: raw[33]!.start, end: raw[41]!.end, kind: "aside" as const, reason: "Talking about the recording, not to the listener" },
+      ] : [];
+      return { transcriptRevision: track.transcriptRevision, suggestions };
+    },
     async getOffScript(trackId) {
       await wait(250);
       const track = find(trackId);

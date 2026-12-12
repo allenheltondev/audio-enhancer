@@ -1,9 +1,11 @@
 // The proofreading worker: proofreads a track's untouched Transcribe words and writes the result to
-// words.json, the file the editor and captions read. AWS access goes through ProofreadDeps, as in app.ts.
+// words.json, the file the editor and captions read. It then asks for edit suggestions (false starts,
+// retakes, stumbles) on the proofread words and writes them to suggestions.json for the editor's panel. AWS access goes through ProofreadDeps, as in app.ts.
 
 import { scriptKey, transcriptKey, type ProofreadJob, type Track } from "./app.js";
 import { deletedFromCuts } from "./edits.js";
 import { proofread, type Model, type ProofreadOptions } from "./proofread.js";
+import { suggestEdits, type Suggestion } from "./suggest.js";
 import type { Transcript } from "./transcript.js";
 
 export interface ProofreadDeps {
@@ -50,11 +52,12 @@ export async function runProofread(deps: ProofreadDeps, job: ProofreadJob, optio
 
   let result;
   let raw;
+  let script: string | undefined;
   try {
     // Always from the untouched words, so running again never compounds earlier corrections.
     raw = wordsOf(await deps.storage.getJson(transcriptKey(track, "words.raw.json")));
     result = await proofread(raw, deps.model, { log: (message, detail) => console.log(message, detail ?? ""), ...options,
-      deleted: deletedFromCuts(raw, track.cuts ?? []), script: await readScript(deps, track) });
+      deleted: deletedFromCuts(raw, track.cuts ?? []), script: (script = await readScript(deps, track)) });
   } catch (error) {
     console.error(error);
     return (await deps.tracks.finish(track, job.jobId, { status: "FAILED", error: reason(error) })) ? "FAILED" : undefined;
@@ -64,6 +67,15 @@ export async function runProofread(deps: ProofreadDeps, job: ProofreadJob, optio
   // replaced meanwhile, put back what the track now says words.json should hold.
   const wordsKey = transcriptKey(track, "words.json");
   await deps.storage.putJson(wordsKey, { words: result.words });
+  // Suggestions are a bonus on top of the corrections: if they fail, the earlier ones (if any) go, and the run still succeeds.
+  let suggestions: Suggestion[] = [];
+  try {
+    suggestions = await suggestEdits(result.words, deps.model, { log: (message, detail) => console.log(message, detail ?? ""), script,
+      ...(options.concurrency ? { concurrency: options.concurrency } : {}) });
+  } catch (error) {
+    console.error("Edit suggestions failed", error);
+  }
+  await deps.storage.putJson(transcriptKey(track, "suggestions.json"), { suggestions });
   if (await deps.tracks.finish(track, job.jobId, { status: "DONE", corrections: result.corrections })) return "DONE";
   const now = await deps.tracks.get(job.userId, job.trackId);
   if (now?.proofreadStatus === "NONE" || now?.proofreadStatus === undefined) await deps.storage.putJson(wordsKey, { words: raw });

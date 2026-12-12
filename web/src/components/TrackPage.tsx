@@ -10,6 +10,9 @@ import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
 import { useEdits } from "../transcript/useEdits";
 import { useOffScript } from "../transcript/useOffScript";
+import { isCut, wordsOf, type SuggestedEdit } from "../transcript/suggestions";
+import { SuggestionsPanel } from "../transcript/SuggestionsPanel";
+import { useSuggestions } from "../transcript/useSuggestions";
 import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { PostLink } from "./PostLink";
@@ -31,6 +34,23 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const offScript = useOffScript(api, track, words);
   const offScriptSet = useMemo(() => new Set(offScript.flagged), [offScript.flagged]);
   const remainingOffScript = offScript.flagged.filter((i) => !edits.deleted.has(i));
+  const suggestions = useSuggestions(api, track, words, offScript.flagged);
+  const [selectedId, setSelectedId] = useState<string>();
+  const selectedEdit = suggestions.edits.find((edit) => edit.id === selectedId);
+  const suggestedSet = useMemo(() => {
+    const set = new Set<number>();
+    for (const edit of suggestions.edits) if (!isCut(edit, edits.deleted)) for (const i of wordsOf(edit)) set.add(i);
+    return set;
+  }, [suggestions.edits, edits.deleted]);
+  const focus = useMemo(() => (selectedEdit ? { first: selectedEdit.first, last: selectedEdit.last } : undefined), [selectedEdit?.first, selectedEdit?.last]);
+  /** Selecting a suggestion brings its words into view in the transcript. */
+  const selectSuggestion = useCallback((id: string) => {
+    setSelectedId(id);
+    const edit = suggestions.edits.find((e) => e.id === id);
+    if (edit) document.querySelector(`.transcript [data-i="${edit.first}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [suggestions.edits]);
+  const proofreading = track?.transcriptStatus === "READY" && track.proofreadStatus === "RUNNING";
+  const showSuggestions = !!words?.length && (proofreading || track?.proofreadStatus === "DONE" || suggestions.edits.length > 0);
   const [notice, setNotice] = useState<string>();
   const [timelineOpen, toggleTimeline] = useTimelineOpen();
   /** Bumped when the timeline moves the playhead, so the transcript scrolls to the active word. */
@@ -78,7 +98,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   return (
     <>
       <main>
-        <Container className="page track-page">
+        <Container className={`page track-page${showSuggestions ? " track-page-wide" : ""}`}>
           <a className="back-link" href="#/"><BackIcon /> All recordings</a>
           {loadError && !track ? (
             <ErrorState heading="Couldn't load this recording" message={loadError} action={{ label: "Retry", onClick: () => void reload() }} />
@@ -116,7 +136,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                   <ErrorState heading="Couldn't load the transcript" message={transcript.error} action={{ label: "Retry", onClick: transcript.retry }} />
                 ) : words ? (
                   words.length ? (
-                    <>
+                    <div className={showSuggestions ? "edit-layout" : undefined}>
+                     <div className="edit-main">
                       <EditBar canUndo={edits.canUndo} canRedo={edits.canRedo}
                         undo={() => { setNotice(undefined); undo(); }} redo={() => { setNotice(undefined); redo(); }}
                         fillers={remainingFillers.length} notice={notice}
@@ -140,7 +161,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                         dismissOffScript={() => { offScript.dismiss(); setNotice("Off-script highlights dismissed."); }}
                         saveState={edits.saveState} retrySave={edits.retrySave} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
-                        partly={edits.partly} reveal={reveal}
+                        partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
@@ -150,7 +171,20 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                           if (action === "delete") edits.remove(range);
                           else edits.restore(range);
                         }} />
-                    </>
+                     </div>
+                     {showSuggestions && (
+                       <SuggestionsPanel words={words} edits={suggestions.edits} deleted={edits.deleted} skippedCount={suggestions.skippedCount}
+                         working={proofreading || (track.proofreadStatus === "DONE" && !suggestions.loaded)}
+                         selected={selectedId} select={selectSuggestion}
+                         cut={(edit: SuggestedEdit) => { setNotice(undefined); edits.remove(wordsOf(edit)); }}
+                         restore={(edit) => { setNotice(undefined); edits.restore(wordsOf(edit)); }}
+                         skip={(edit) => suggestions.skip(edit.id)} unskipAll={suggestions.unskipAll}
+                         cutAll={(open) => {
+                           if (edits.remove(open.flatMap(wordsOf))) setNotice(`Cut ${open.length} suggested edits.`);
+                         }}
+                         play={(edit) => { player.seek(Math.max(0, words[edit.first]!.start - 1.5)); player.play(); }} />
+                     )}
+                    </div>
                   ) : <Card><EmptyState icon={<TextIcon size={28} />} title="No speech was found in this recording." /></Card>
                 ) : <TranscriptSkeleton />
               )}

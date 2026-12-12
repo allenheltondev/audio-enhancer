@@ -46,6 +46,10 @@ interface Props {
   partly?: ReadonlySet<number>;
   /** Changes when the playhead was moved elsewhere (the timeline): the view scrolls to the active word. */
   reveal?: number;
+  /** Words under a suggested edit that is still open. */
+  suggested?: ReadonlySet<number>;
+  /** The suggested edit selected in the side panel, as a word range (inclusive). */
+  focus?: { first: number; last: number };
 }
 
 /** The open pause editor: which marker. */
@@ -58,7 +62,7 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus }: Props) {
   const deleted = state.deleted;
   const paragraphs = useMemo(() => groupParagraphs(words), [words]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
@@ -184,7 +188,8 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
     <div className="transcript" ref={container} onClick={handleClick} onKeyDown={handleKeyDown} onPointerDown={selection.onPointerDown}
       onPointerOver={tips.onPointerOver} onPointerOut={tips.onPointerOut} onFocus={tips.onFocus} onBlur={tips.onBlur}>
       {paragraphs.map((p, n) => (
-        <ParagraphView key={p.first} paragraph={p} words={words} state={state} pauses={pauses} offScript={offScript} partly={partly}
+        <ParagraphView key={p.first} paragraph={p} words={words} state={state} pauses={pauses} offScript={offScript} partly={partly} suggested={suggested}
+          focusFirst={focus && focus.last >= p.first && focus.first < p.end ? focus.first : -1} focusLast={focus ? focus.last : -1}
           open={editor && editor.index >= p.first && editor.index <= p.end ? editor : undefined}
           label={p.speaker && p.speaker !== paragraphs[n - 1]?.speaker ? labels.get(p.speaker) : undefined}
           speakerIndex={p.speaker ? [...labels.keys()].indexOf(p.speaker) : -1}
@@ -226,8 +231,9 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
   );
 }
 
-const ParagraphView = memo(function ParagraphView({ paragraph, words, state, pauses, offScript, partly, open, label, speakerIndex, activeIndex, tip, tipProps }: {
+const ParagraphView = memo(function ParagraphView({ paragraph, words, state, pauses, offScript, partly, suggested, focusFirst, focusLast, open, label, speakerIndex, activeIndex, tip, tipProps }: {
   paragraph: Paragraph; words: readonly Word[]; state: EditState; pauses: ReadonlyMap<number, Pause>; offScript: ReadonlySet<number>; partly: ReadonlySet<number>;
+  suggested: ReadonlySet<number>; focusFirst: number; focusLast: number;
   open?: Marker; label?: string; speakerIndex: number; activeIndex: number; tip?: Tip; tipProps: TipProps;
 }) {
   const { deleted } = state;
@@ -238,7 +244,7 @@ const ParagraphView = memo(function ParagraphView({ paragraph, words, state, pau
     const fixed = word.original !== undefined;
     const off = !cut && offScript.has(i);
     const part = !cut && partly.has(i);
-    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " corrected" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}${part ? " part-cut" : ""}${off ? " offscript" : ""}`;
+    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " corrected" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}${part ? " part-cut" : ""}${off ? " offscript" : ""}${!cut && !off && suggested.has(i) ? " suggested" : ""}${focusFirst >= 0 && i >= focusFirst && i <= focusLast ? " focus" : ""}`;
     const title = cut ? "Deleted. Click to restore."
       : part ? "Partly cut on the timeline"
       : off ? "Off-script: not in the blog post"

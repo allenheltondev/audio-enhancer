@@ -633,6 +633,21 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
         words: findOffScript(words, stored.script),
       } });
     }
+    case "GET /tracks/{trackId}/suggestions": {
+      const track = await deps.tracks.get(userId, trackId);
+      if (!track) return error(404, "Track not found.");
+      // Written by the proofreading worker; none until a run has finished, and none after a full revert asks for them again.
+      let suggestions: unknown = [];
+      if (track.transcriptStatus === "READY" && track.proofreadStatus === "DONE") {
+        try {
+          const stored = (await deps.storage.getJson(transcriptKey(track, "suggestions.json"))) as { suggestions?: unknown } | undefined;
+          if (Array.isArray(stored?.suggestions)) suggestions = stored.suggestions;
+        } catch {
+          // No file: a run from before suggestions existed.
+        }
+      }
+      return json(200, { transcriptRevision: track.transcriptRevision ?? 0, suggestions });
+    }
     case "GET /posts": {
       if (!deps.booked) return error(404, BOOKED_OFF);
       try {

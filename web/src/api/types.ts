@@ -109,6 +109,14 @@ export interface Edits {
  * Words of the transcript that do not line up with the linked post's text: ad-libs, false starts and
  * all but the last take of a passage read more than once.
  */
+/** A stretch proofreading suggests cutting (a false start, an earlier take, a stumble), by time. */
+export interface Suggestion {
+  start: number;
+  end: number;
+  kind: "false_start" | "retake" | "stumble" | "aside" | "filler";
+  reason: string;
+}
+
 export interface OffScript {
   /** The transcript revision and post these indices are for. */
   transcriptRevision: number;
@@ -157,6 +165,8 @@ export interface ApiClient {
   revertCorrections(trackId: string, indices: number[]): Promise<Track>;
   /** Published blog posts in Booked, newest first. */
   listPosts(): Promise<BlogPost[]>;
+  /** Suggested cuts from the last finished proofreading run; none before one finishes. */
+  getSuggestions(trackId: string): Promise<{ transcriptRevision: number; suggestions: Suggestion[] }>;
   /** Links the blog post the recording narrates. Does not proofread again by itself. */
   linkPost(trackId: string, contentId: string): Promise<Track>;
   unlinkPost(trackId: string): Promise<Track>;

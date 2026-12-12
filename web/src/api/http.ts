@@ -1,5 +1,5 @@
 // The real API client: JSON over fetch with a Cognito ID token, and an S3 form POST upload.
-import { ApiError, contentTypeOf, type ApiClient, type BlogPost, type OffScript, type Track, type TrackSummary, type Transcript } from "./types";
+import { ApiError, contentTypeOf, type ApiClient, type BlogPost, type OffScript, type Suggestion, type Track, type TrackSummary, type Transcript } from "./types";
 
 export function createHttpClient(baseUrl: string, getToken: () => Promise<string>, onUnauthorized: () => void): ApiClient {
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -57,6 +57,10 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
     },
     async getOffScript(trackId) {
       return (await request<{ offScript: OffScript }>("GET", path(trackId, "/offscript"))).offScript;
+    },
+    async getSuggestions(trackId) {
+      const data = await request<{ transcriptRevision?: number; suggestions?: Suggestion[] }>("GET", path(trackId, "/suggestions"));
+      return { transcriptRevision: data.transcriptRevision ?? 0, suggestions: data.suggestions ?? [] };
     },
     async startExport(trackId, options) {
       return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/export`, options));

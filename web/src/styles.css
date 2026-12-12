@@ -11,7 +11,7 @@
   /* ---------- Page ---------- */
   .page { max-width: 48rem; padding-block: 2rem 4rem; }
   .page-title { font-family: var(--font-display); font-size: clamp(1.75rem, 1.2rem + 2.4vw, 2.25rem); font-weight: 700; line-height: 1.15; }
-  .track-page { padding-bottom: calc(var(--player-h) + 6rem + env(safe-area-inset-bottom)); }
+  .track-page { max-width: 56rem; padding-bottom: calc(var(--player-h) + 6rem + env(safe-area-inset-bottom)); }
   .track-title { overflow-wrap: anywhere; }
   .back-link {
     display: inline-flex; align-items: center; gap: 0.25rem; margin-bottom: 1rem;
@@ -54,6 +54,24 @@
   }
 
   /* ---------- Job cards ---------- */
+  /* The automatic steps as one row of chips; a chip opens that step's card under the row. */
+  .status-strip { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0 0.5rem; }
+  .status-chip {
+    display: inline-flex; align-items: center; gap: 0.375rem; max-width: 100%; min-height: 2rem; padding: 0.25rem 0.75rem;
+    border: 1px solid rgb(var(--border)); border-radius: 999px; background: rgb(var(--surface)); color: rgb(var(--foreground));
+    font-size: 0.8125rem; font-weight: 500; cursor: pointer;
+  }
+  .status-chip:hover { border-color: rgb(var(--primary-500)); }
+  .status-chip:focus-visible { outline: 2px solid rgb(var(--primary-500)); outline-offset: 2px; }
+  .status-chip[aria-expanded="true"] { border-color: rgb(var(--primary-500)); background: rgb(var(--primary-50)); }
+  .status-chip > svg, .status-chip > .spinner { flex: none; color: rgb(var(--muted-foreground)); }
+  .status-chip-done > svg { color: rgb(var(--success-600)); }
+  .status-chip-working > .spinner { color: rgb(var(--warning-600)); }
+  .status-chip-error { border-color: rgb(var(--error-600)); color: rgb(var(--error-600)); }
+  .status-chip-error > svg { color: rgb(var(--error-600)); }
+  .status-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; }
+  .status-panel { margin: 0.5rem 0 0.75rem; }
+  .status-panel > * { margin: 0; }
   .jobs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin: 1.75rem 0 0.75rem; }
   @media (max-width: 640px) { .jobs { grid-template-columns: 1fr; } }
   .job, .export-panel { display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; padding: 1rem 1.125rem; }
@@ -235,7 +253,7 @@
     background: rgb(var(--surface) / 0.94); backdrop-filter: saturate(1.4) blur(12px);
     border-top: 1px solid rgb(var(--border)); box-shadow: var(--shadow-soft);
   }
-  .player-inner { max-width: 48rem; min-height: var(--player-h); margin: 0 auto; padding: 0 clamp(0.75rem, 4vw, 2rem); display: flex; align-items: center; gap: 0.875rem; }
+  .player-inner { max-width: 56rem; min-height: var(--player-h); margin: 0 auto; padding: 0 clamp(0.75rem, 4vw, 2rem); display: flex; align-items: center; gap: 0.875rem; }
   .play-button { width: 2.75rem; height: 2.75rem; flex: none; padding: 0; border-radius: var(--radius-full); }
   .time { font-family: var(--font-mono); font-size: 0.75rem; min-width: 3.2em; text-align: center; }
   .time.muted { color: rgb(var(--muted-foreground)); }
@@ -265,7 +283,7 @@
     background: rgb(var(--surface)); border: 2px solid rgb(var(--primary-600)); box-shadow: var(--shadow-soft);
   }
   .scrubber::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: rgb(var(--surface)); border: 2px solid rgb(var(--primary-600)); }
-  .player-error { max-width: 48rem; margin: 0 auto; padding: 0 clamp(0.75rem, 4vw, 2rem) 0.625rem; color: rgb(var(--error-600)); font-size: 0.8125rem; }
+  .player-error { max-width: 56rem; margin: 0 auto; padding: 0 clamp(0.75rem, 4vw, 2rem) 0.625rem; color: rgb(var(--error-600)); font-size: 0.8125rem; }
   @media (max-width: 560px) {
     .player-inner { gap: 0.5rem; }
     .time.muted { display: none; }

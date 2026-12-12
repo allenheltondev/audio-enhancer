@@ -12,7 +12,7 @@ import { useEdits } from "../transcript/useEdits";
 import { useOffScript } from "../transcript/useOffScript";
 import { ExportPanel } from "./ExportPanel";
 import { PostLink } from "./PostLink";
-import { BackIcon, CheckIcon, PenIcon, SparkleIcon, TextIcon } from "./icons";
+import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
@@ -31,6 +31,9 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const offScriptSet = useMemo(() => new Set(offScript.flagged), [offScript.flagged]);
   const remainingOffScript = offScript.flagged.filter((i) => !edits.deleted.has(i));
   const [notice, setNotice] = useState<string>();
+  /** The details the user opened or closed; until they choose, whichever step needs them is open. */
+  const [panel, setPanel] = useState<Panel | null>();
+  const openPanel = panel === undefined ? (track ? needsAttention(track) : undefined) : panel;
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 4000);
@@ -74,17 +77,26 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
               <h1 className="page-title track-title">{track.filename}</h1>
               <p className="mt-1 text-sm text-muted-foreground">Uploaded {formatDate(track.createdAt).replace(/^Just now$/, "just now")}</p>
 
-              <div className="jobs">
-                <EnhanceCard track={track} pending={!!pending.enhance} error={actionError.enhance} run={run} />
-                <TranscribeCard track={track} pending={!!pending.transcribe} error={actionError.transcribe} run={run}
-                  proofreadPending={!!(pending.proofread || pending.revertProofread)} proofreadError={actionError.proofread ?? actionError.revertProofread} />
-              </div>
-
-              <PostLink api={api} track={track} setPost={setPost} proofread={() => void run("proofread")} proofreadPending={!!pending.proofread} />
-
-              {track.rawUrl && (
-                <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
-                  pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)} />
+              <StatusStrip track={track} open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
+              {openPanel === "sound" && (
+                <div className="status-panel"><EnhanceCard track={track} pending={!!pending.enhance} error={actionError.enhance} run={run} /></div>
+              )}
+              {openPanel === "transcript" && (
+                <div className="status-panel">
+                  <TranscribeCard track={track} pending={!!pending.transcribe} error={actionError.transcribe} run={run}
+                    proofreadPending={!!(pending.proofread || pending.revertProofread)} proofreadError={actionError.proofread ?? actionError.revertProofread} />
+                </div>
+              )}
+              {openPanel === "post" && (
+                <div className="status-panel">
+                  <PostLink api={api} track={track} setPost={setPost} proofread={() => void run("proofread")} proofreadPending={!!pending.proofread} />
+                </div>
+              )}
+              {openPanel === "export" && track.rawUrl && (
+                <div className="status-panel">
+                  <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
+                    pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)} />
+                </div>
               )}
 
               {track.transcriptStatus === "READY" && (
@@ -138,6 +150,53 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
       <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
         enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"} />
     </>
+  );
+}
+
+type Panel = "sound" | "transcript" | "post" | "export";
+
+/** The step that needs the user, if any: its details open by themselves. Everything else stays one line. */
+function needsAttention(track: Track): Panel | undefined {
+  if (track.status === "FAILED" || track.status === "UPLOADING") return "sound";
+  if (track.transcriptStatus === "FAILED" || track.transcriptStatus === "NONE") return "transcript";
+  if (track.transcriptStatus === "READY" && track.proofreadStatus === "FAILED") return "transcript";
+  return undefined;
+}
+
+type Tone = "working" | "done" | "error" | "idle";
+
+/** The automatic steps as one row of chips; a chip opens that step's details and actions below the row. */
+function StatusStrip({ track, open, toggle }: { track: Track; open: Panel | null | undefined; toggle(panel: Panel): void }) {
+  const sound: [Tone, string] = track.status === "ENHANCING" ? ["working", "Enhancing"]
+    : track.status === "ENHANCED" ? ["done", "Enhanced"]
+    : track.status === "FAILED" ? ["error", "Enhancement failed"]
+    : track.status === "UPLOADING" ? ["error", "Upload not finished"] : ["idle", "Not enhanced"];
+  const n = track.corrections;
+  const text: [Tone, string] = track.transcriptStatus === "TRANSCRIBING" ? ["working", "Transcribing"]
+    : track.transcriptStatus === "FAILED" ? ["error", "Transcription failed"]
+    : track.transcriptStatus !== "READY" ? ["idle", "No transcript"]
+    : track.proofreadStatus === "RUNNING" ? ["working", "Proofreading"]
+    : track.proofreadStatus === "FAILED" ? ["error", "Proofreading failed"]
+    : track.proofreadStatus === "DONE" ? ["done", n ? `${n} correction${n > 1 ? "s" : ""}` : "Proofread"] : ["done", "Transcript ready"];
+  const exported = track.export?.status;
+  const chips: { panel: Panel; tone: Tone; label: string; icon: React.ReactNode }[] = [
+    { panel: "sound", tone: sound[0], label: sound[1], icon: <SparkleIcon size={16} /> },
+    { panel: "transcript", tone: text[0], label: text[1], icon: <TextIcon size={16} /> },
+    ...(track.bookedEnabled || track.post
+      ? [{ panel: "post" as const, tone: track.post ? "done" as const : "idle" as const, label: track.post?.title ?? "Link a blog post", icon: <LinkIcon size={16} /> }] : []),
+    ...(track.rawUrl
+      ? [{ panel: "export" as const, tone: exported === "RUNNING" ? "working" as const : exported === "FAILED" ? "error" as const : "idle" as const,
+          label: exported === "RUNNING" ? "Exporting" : "Export", icon: <DownloadIcon size={16} /> }] : []),
+  ];
+  return (
+    <div className="status-strip" role="group" aria-label="Processing and export">
+      {chips.map(({ panel, tone, label, icon }) => (
+        <button key={panel} type="button" className={`status-chip status-chip-${tone}`} aria-expanded={open === panel} onClick={() => toggle(panel)}>
+          {tone === "working" ? <Spinner /> : icon}
+          <span className="status-chip-label">{label}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 

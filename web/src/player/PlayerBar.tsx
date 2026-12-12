@@ -1,23 +1,26 @@
 import { Button, SegmentedControl } from "@readysetcloud/ui";
 import type { Player, SourceKey } from "./usePlayer";
 import { PauseIcon, PlayIcon } from "../components/icons";
-import type { Cut } from "../api/types";
-import { editedDuration } from "../transcript/cuts";
+import type { Cut, Insert } from "../api/types";
+import { activeInserts, editedDuration } from "../transcript/cuts";
 import { formatTime } from "../transcript/timeline";
 
 interface Props {
   player: Player;
   /** Removed ranges: marked on the scrubber, and the duration shows what is left. */
   cuts: readonly Cut[];
+  /** Added silences: marked on the scrubber and counted in the edited duration. */
+  inserts: readonly Insert[];
   /** Which sources exist; a missing one is shown disabled with the reason. */
   available: Record<SourceKey, boolean>;
   enhancedHint: string;
 }
 
-export function PlayerBar({ player, cuts, available, enhancedHint }: Props) {
+export function PlayerBar({ player, cuts, inserts, available, enhancedHint }: Props) {
   const { time, duration, playing, source } = player;
   const disabled = !source;
-  const edited = duration && cuts.length ? editedDuration(cuts, duration) : undefined;
+  const added = activeInserts(cuts, inserts);
+  const edited = duration && (cuts.length || added.length) ? editedDuration(cuts, duration, added) : undefined;
   return (
     <div className="player-bar" role="region" aria-label="Player">
       <div className="player-inner">
@@ -35,6 +38,9 @@ export function PlayerBar({ player, cuts, available, enhancedHint }: Props) {
               left: `${(Math.min(cut.start, duration) / duration) * 100}%`,
               width: `${((Math.min(cut.end, duration) - Math.min(cut.start, duration)) / duration) * 100}%`,
             }} />
+          ))}
+          {duration > 0 && added.map((insert) => (
+            <span key={`i${insert.at}`} className="scrubber-insert" aria-hidden="true" style={{ left: `${(Math.min(insert.at, duration) / duration) * 100}%` }} />
           ))}
         </div>
         {edited === undefined ? (

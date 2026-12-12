@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trackActivity, transcriptKey, type Deps, type ExportJob, type ExportStatus, type Track, type TrackExport } from "./app.js";
 import { buildSrt } from "./captions.js";
-import { cutsDigest } from "./edits.js";
+import { editsDigest } from "./edits.js";
 import { renderFile } from "./render.js";
 import type { Word } from "./transcript.js";
 
@@ -38,23 +38,24 @@ export async function runExport(deps: WorkerDeps, job: ExportJob, workDir = tmpd
     const sourceKey = current.source === "enhanced" ? track.enhancedKey : track.rawKey;
     if (!sourceKey) throw new Error("The track has no enhanced audio.");
     const cuts = track.cuts ?? [];
+    const inserts = track.inserts ?? [];
     const input = join(dir, "input");
     const output = join(dir, `output.${current.format}`);
     await deps.storage.download(sourceKey, input);
-    await renderFile(input, output, cuts, current.format);
+    await renderFile(input, output, cuts, current.format, { inserts });
     await deps.storage.upload(current.audioKey, output, CONTENT_TYPES[current.format]);
 
     // READY means words.json has been written. (Asking S3 instead would need list access to the bucket.)
     let captionsKey: string | undefined;
     if (track.transcriptStatus === "READY") {
       const words = ((await deps.storage.getJson(transcriptKey(track, "words.json"))) as { words?: Word[] } | undefined)?.words ?? [];
-      const srt = buildSrt(words, cuts);
+      const srt = buildSrt(words, cuts, inserts);
       if (srt) {
         captionsKey = current.audioKey.replace(/\.[^.]+$/, ".srt");
         await deps.storage.putText(captionsKey, srt, "application/x-subrip");
       }
     }
-    const saved = await deps.tracks.finishExport(track, { ...current, status: "READY", cutsDigest: cutsDigest(cuts), ...(captionsKey ? { captionsKey } : {}) });
+    const saved = await deps.tracks.finishExport(track, { ...current, status: "READY", cutsDigest: editsDigest(cuts, inserts), ...(captionsKey ? { captionsKey } : {}) });
     // Only when this export became the track's result. A failure to report it is logged and never turns the export into FAILED.
     if (saved) await trackActivity(deps.activity, track.userId, "recording.exported", `${track.trackId}:${current.exportId}`);
     return "READY";

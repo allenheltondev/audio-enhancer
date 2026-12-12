@@ -4,11 +4,12 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
-import { findFillers } from "../transcript/cuts";
+import { LONG_PAUSE_TARGET, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
 import { useEdits } from "../transcript/useEdits";
+import { useOffScript } from "../transcript/useOffScript";
 import { ExportPanel } from "./ExportPanel";
 import { PostLink } from "./PostLink";
 import { BackIcon, CheckIcon, PenIcon, SparkleIcon, TextIcon } from "./icons";
@@ -19,11 +20,16 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const revertCorrection = useCallback((index: number) => revertCorrections([index]), [revertCorrections]);
   const transcript = useTranscript(api, track, reload);
   const words = transcript.transcript?.words;
-  const edits = useEdits(api, trackId, words, track?.cuts);
-  const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl }, { onExpired: () => void reload(), cuts: edits.cuts });
+  const edits = useEdits(api, trackId, words, track?.cuts, track?.inserts);
+  const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl },
+    { onExpired: () => void reload(), cuts: edits.cuts, inserts: edits.inserts });
   const activeIndex = useMemo(() => (words ? findWordIndex(words, player.time) : -1), [words, player.time]);
   const fillers = useMemo(() => (words ? findFillers(words) : []), [words]);
   const remainingFillers = fillers.filter((i) => !edits.deleted.has(i));
+  const longPauses = useMemo(() => (words ? findLongPauses(words, edits.state) : []), [words, edits.state]);
+  const offScript = useOffScript(api, track, words);
+  const offScriptSet = useMemo(() => new Set(offScript.flagged), [offScript.flagged]);
+  const remainingOffScript = offScript.flagged.filter((i) => !edits.deleted.has(i));
   const [notice, setNotice] = useState<string>();
   useEffect(() => {
     if (!notice) return;
@@ -77,7 +83,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
               <PostLink api={api} track={track} setPost={setPost} proofread={() => void run("proofread")} proofreadPending={!!pending.proofread} />
 
               {track.rawUrl && (
-                <ExportPanel track={track} cuts={edits.cuts} saveState={edits.saveState}
+                <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
                   pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)} />
               )}
 
@@ -95,9 +101,24 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                             setNotice(`Removed ${remainingFillers.length} filler word${remainingFillers.length > 1 ? "s" : ""}.`);
                           }
                         }}
+                        longPauses={longPauses.length}
+                        shortenPauses={() => {
+                          if (edits.setPauses(longPauses, LONG_PAUSE_TARGET)) {
+                            setNotice(`Shortened ${longPauses.length} pause${longPauses.length > 1 ? "s" : ""} to ${LONG_PAUSE_TARGET}s.`);
+                          }
+                        }}
+                        offScript={offScript.checked ? remainingOffScript.length : undefined}
+                        cutOffScript={() => {
+                          if (edits.remove(remainingOffScript)) {
+                            setNotice(`Cut ${remainingOffScript.length} off-script word${remainingOffScript.length > 1 ? "s" : ""}.`);
+                          }
+                        }}
+                        dismissOffScript={() => { offScript.dismiss(); setNotice("Off-script highlights dismissed."); }}
                         saveState={edits.saveState} retrySave={edits.retrySave} />
-                      <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} deleted={edits.deleted}
+                      <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.state} offScript={offScriptSet}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
+                        onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
+                        onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
                         onEdit={(action, first, last) => {
                           setNotice(undefined);
                           const range = Array.from({ length: last - first + 1 }, (_, k) => first + k);
@@ -114,7 +135,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
         </Container>
       </main>
       <audio ref={player.audioRef} preload="auto" />
-      <PlayerBar player={player} cuts={edits.cuts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
+      <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
         enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"} />
     </>
   );

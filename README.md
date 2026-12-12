@@ -122,8 +122,9 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `POST /tracks/{trackId}/uploaded` | Called by the web app when the upload to S3 finishes: starts transcription (which proofreading follows) and enhancement by themselves. 409 until the file is in S3. Reading a track whose upload was never reported does the same |
 | `POST /tracks/{trackId}/enhance` | Starts enhancement again (the first run starts by itself); 503 when the enhancement service cannot be reached |
 | `POST /tracks/{trackId}/transcribe` | Starts an Amazon Transcribe job (en-US, 2 speakers) again (the first starts by itself); 202, 409 before the upload exists, or 503 when Transcribe refuses the job |
-| `GET /tracks/{trackId}` | Status (`UPLOADING`, `UPLOADED`, `ENHANCING`, `ENHANCED`, `FAILED`, with `enhanceError` when enhancement could not be started), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts` and download links |
-| `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}]}` | Saves the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000); returns the track |
+| `GET /tracks/{trackId}` | Status (`UPLOADING`, `UPLOADED`, `ENHANCING`, `ENHANCED`, `FAILED`, with `enhanceError` when enhancement could not be started), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts`, `inserts` and download links |
+| `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}], "inserts"?: [{"at", "duration"}]}` | Saves the edits: the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000) and the added pauses (sorted by `at`, one per point, 0.1 to 5 s each, at most 1000; missing means none); returns the track |
+| `GET /tracks/{trackId}/offscript` | For a READY transcript with a linked post: `{offScript: {transcriptRevision, contentId, wordCount, words: [n, ...]}}`, the indices of the words that do not follow the post (below). 409 without a transcript, a linked post or its stored text |
 | `POST /tracks/{trackId}/export` with `{"format": "mp3" \| "wav", "source"?: "enhanced" \| "raw"}` | Renders the saved edits to a file, with captions when there is a transcript; 202. `source` defaults to enhanced once the track is ENHANCED; 409 before the upload exists or for enhanced audio that does not. While one is running, returns it instead of starting another |
 | `POST /tracks/{trackId}/proofread` | Proofreads the transcript again, from Transcribe's words; 202. 409 until the transcript is READY. While one is running, returns it instead of starting another |
 | `DELETE /tracks/{trackId}/proofread` | Reverts all proofreading: the transcript goes back to Transcribe's words and `proofreadStatus` to `NONE`; returns the track |
@@ -143,15 +144,29 @@ time the words are rewritten, so fetch them again when it does.
 Media objects expire after 90 days.
 
 `cuts` (`[]` when none) is what the transcript editor removed: ranges of the original audio, in
-seconds, sorted and non-overlapping. It is the only edit state stored; the web app derives which
-words are deleted from it.
+seconds, sorted and non-overlapping. `inserts` (`[]` when none, and on tracks saved before they existed)
+is the silence it added: `{at, duration}`, `at` in seconds of the original audio (the start of the word the
+pause comes before), `duration` 0.1 to 5 s. They are the only edit state stored; the web app derives
+which words are deleted and which pauses are shortened from them:
+
+- A deleted run of words is cut from its first word's start to the next kept word's start, so the pause
+  after it goes too.
+- A shortened pause is a cut inside the gap between two words, centred, so what is left of the silence is
+  split evenly before and after it. A cut that contains no word is always a pause edit. Deleting the word
+  before a pause already cuts the whole pause, so a pause edit there is dropped rather than counted twice.
+- An insert strictly inside a cut is ignored (it would sit in removed audio); one at a cut's edge plays
+  there. It is kept in the list, so restoring the words brings it back.
 
 `export` (absent until the first one) is `{status: RUNNING | READY | FAILED, format, source, startedAt,
 cutsDigest, audioUrl?, captionsUrl?}`. A worker Lambda with ffmpeg removes the cuts (with a 10 ms
-crossfade at each join, so the result is exactly as long as the cuts imply) and writes an MP3 (128k
+crossfade at each join, so the result is exactly as long as the cuts imply), inserts digital silence of
+each added pause's length at its place (fading the audio out and in over 5 ms either side, inside the audio,
+so the length stays exact: the original, minus the cuts, plus the inserts) and writes an MP3 (128k
 mono / 192k stereo) or 24-bit WAV at the source's sample rate, and an `.srt` of the kept words timed to
-the edited audio. Poll until `READY` for the download links. It renders the cuts saved when it starts:
-compare `cutsDigest` with the current cut list to tell whether it is out of date. One still `RUNNING`
+the edited audio (added pauses shift the captions after them). Poll until `READY` for the download links.
+It renders the edits saved when it starts: compare `cutsDigest` (a fingerprint of the cuts and inserts;
+with no inserts it is the cut list's alone, so older exports still compare) with the current edits to tell
+whether it is out of date. One still `RUNNING`
 after 20 minutes is reported as `FAILED`.
 
 ## Proofreading
@@ -200,6 +215,20 @@ script's spelling only where the audio clearly says the script's word; anything 
 chunk that matches nothing in the script (an ad-lib, a section not in the post) is proofread the usual
 way, with a glossary built just for those chunks.
 
+### Off-script audio
+
+With a post linked, `GET /tracks/{trackId}/offscript` finds the words of the transcript that do not line up
+with the post's spoken text: probable ad-libs, false starts and retakes. It runs in code (`api/src/offscript.ts`),
+no model call, on the current `words.json`, so it follows proofreading, reverts and relinking; the web app
+asks again whenever `transcriptRevision` or the post changes. Both sides become normalized tokens (case,
+punctuation and apostrophes ignored; fillers like "um" left out). Runs of three tokens rare in the script
+are anchors; the longest chain of anchors moving forward in both is the reading path, and where a passage
+was read more than once the chain goes through the last take, so every earlier take falls outside it.
+Between anchors the tokens are matched with an LCS in small windows (a 60-minute transcript takes well under
+a second), where a likely mishearing ("trek" for "trick": same first letter, at most two edits) also counts. It is conservative: only runs of 3 or more unmatched words are flagged, so a misheard word or two
+inside a matching sentence never is; fillers neither count nor break a run; and when less than 30% of the
+transcript follows the script (the wrong post is linked) nothing is flagged.
+
 Booked is called by the API, server-side (Booked's CORS only allows its own dashboard), with the caller's
 own ID token forwarded. Setup:
 
@@ -216,6 +245,13 @@ own ID token forwarded. Setup:
 following along. Delete words in the transcript (select them, then Delete) to cut them from playback;
 deleted words stay visible struck through and can be restored, and edits save automatically. Words
 proofreading corrected are underlined; hover or focus one to see what Transcribe heard and revert it.
+Every pause of 0.5 s or more shows as a marker with its length (`1.8s`): focus one and press Delete to
+shorten it to 0.3 s, or click it (or press Enter) to set the length to keep or restore it. *Shorten long
+pauses* trims every pause over 1 s to 0.6 s in one undoable step. *Add pause* in the selection toolbar adds
+0.5 s of silence after the selected words (0.1 to 5 s, change or remove it from its `+0.5s` marker);
+playback holds there, on Original and Enhanced, and the edited duration counts it. With a blog post linked,
+off-script words are highlighted (dashed amber) with a count; *Cut off-script audio* deletes them all in one
+undoable step and *Dismiss* hides the highlights for the browser session.
 Export renders the edits to an MP3 or WAV with captions. It is built on the shared Ready, Set, Cloud
 design system and sign-in, [`@readysetcloud/ui`](https://www.npmjs.com/package/@readysetcloud/ui).
 Try it without AWS first, against an in-browser fake API and sign-in with sample audio:
@@ -228,7 +264,10 @@ npm run dev:mock               # http://localhost:5173
 In mock mode the sample transcript comes back with a few seeded Transcribe mistakes ("micro phone",
 "quite room") that a simulated proofreading run fixes a few seconds later. Linking the recording to the mock's
 post "How to make a home recording sound like a studio" and proofreading again also fixes "trek" and
-"soft ware", which only the post's text can settle. Set the sessionStorage key `mock.bookedRefuses` to see
+"soft ware", which only the post's text can settle. The sample has long pauses, a false start ("The trick
+is not, the trick is not expensive gear") and an ad-lib that are not in that post; the recording
+"Home studio post - narration.wav" is already linked and proofread, so its off-script words show at once
+(mock mode runs the API's `offscript.ts` in the browser). Set the sessionStorage key `mock.bookedRefuses` to see
 Booked refusing the sign-in.
 
 Sign-in is the shared Ready, Set, Cloud one: the package's sign-in, sign-up and password reset forms

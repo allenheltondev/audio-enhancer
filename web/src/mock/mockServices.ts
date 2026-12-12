@@ -4,9 +4,15 @@
 // contains "fail" fails them, to show the error states. Proofreading corrects a few mistakes seeded
 // into the sample transcript (see mockProofread.ts), and two more when the track is linked to the
 // blog post the sample narrates.
-import type { ApiClient, BlogPost, Cut, Track, Word } from "../api/types";
+//
+// Off-script detection runs the API's own code (api/src/offscript.ts and script.ts, which are pure
+// TypeScript) on the mock posts' Markdown, so mock mode shows what the real route would flag. The
+// sample has a false start and an ad-lib that are not in its post, and long pauses.
+import type { ApiClient, BlogPost, Cut, Edits, Insert, Track, Word } from "../api/types";
 import { ApiError, contentTypeOf } from "../api/types";
-import { cutsDigest, deletedFromCuts, toEditedTime } from "../transcript/cuts";
+import { activeInserts, deletedFromCuts, editsDigest, toEditedTime } from "../transcript/cuts";
+import { findOffScript } from "../../../api/src/offscript";
+import { markdownToScript } from "../../../api/src/script";
 import enhancedUrl from "./sample-enhanced.mp3";
 import originalUrl from "./sample-original.mp3";
 import { mockProofread, withTranscribeMistakes } from "./mockProofread";
@@ -17,7 +23,9 @@ const TRANSCRIBE_MS = 6000;
 const EXPORT_MS = 5000;
 const PROOFREAD_MS = 9000;
 const TRANSCRIPT_URL = "mock://sample-transcript";
-const cutsKey = (trackId: string) => `mock.cuts.${trackId}`;
+const editsKey = (trackId: string) => `mock.edits.${trackId}`;
+/** Where edits were kept before inserts existed: a bare cut list. Still read. */
+const oldCutsKey = (trackId: string) => `mock.cuts.${trackId}`;
 /** Set this sessionStorage key to make saving edits fail, to see the error state. */
 const FAIL_SAVES_KEY = "mock.failSaves";
 /** Set this sessionStorage key to make proofreading fail. */
@@ -33,7 +41,28 @@ const POSTS: BlogPost[] = [
   { contentId: "post-events", title: "Event-driven architecture without the buzzwords", publishDate: "2026-06-30", url: null },
 ];
 /** Proofreading uses the post's text only for the post the sample narrates; the others do not match it. */
-const SAMPLE_POST = POSTS[0]!.contentId;
+export const SAMPLE_POST = POSTS[0]!.contentId;
+/** The posts' Markdown, for off-script detection. The sample's post has neither its false start nor its ad-lib. */
+export const POST_MARKDOWN: Record<string, string> = {
+  [SAMPLE_POST]: `# How to make a home recording sound like a studio
+
+Welcome back to the show. Today we are talking about how to make a home recording sound like it came from a studio.
+
+The **trick** is not expensive gear.
+
+So what is it, then?
+
+Mostly, it is a quiet room, a steady distance from the [microphone](https://example.com/mics), and a little help from software.
+
+\`\`\`bash
+ffmpeg -i take.wav -af loudnorm out.wav
+\`\`\`
+
+That sounds easy enough. Let's try it.`,
+  "post-cost-traps": "# Serverless cost traps\n\nLogs you never read, retries that multiply and NAT gateways cost more than the functions themselves.",
+  "post-weekend": "# Shipping in a weekend\n\nPick one feature, cut everything else and deploy on the first evening.",
+  "post-events": "# Event-driven architecture\n\nEvents describe what happened; commands ask for something to happen.",
+};
 /** What the mock's Transcribe "heard" for every recording. */
 const RAW_WORDS: readonly Word[] = withTranscribeMistakes(sampleTranscript.words);
 const corrections = (words: readonly Word[]) => words.filter((w) => w.original !== undefined).length;
@@ -54,12 +83,18 @@ const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString(
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function seed(): MockTrack[] {
-  const base = { contentType: "audio/wav", rawUrl: originalUrl, cuts: [], proofreadStatus: "NONE" as const, corrections: 0, transcriptRevision: 0 };
+  const base = { contentType: "audio/wav", rawUrl: originalUrl, cuts: [], inserts: [], proofreadStatus: "NONE" as const, corrections: 0, transcriptRevision: 0 };
   const proofread = mockProofread(RAW_WORDS);
+  const proofreadWithPost = mockProofread(RAW_WORDS, { withScript: true });
   return [
     { ...base, trackId: "t-episode-12", filename: "Episode 12 - Studio at home.wav", status: "ENHANCED", createdAt: minutesAgo(48),
       enhancedUrl, transcriptStatus: "READY", transcriptUrl: TRANSCRIPT_URL,
       words: proofread, proofreadStatus: "DONE", corrections: corrections(proofread), transcriptRevision: 2 },
+    // Linked to the post it narrates and proofread with it: its false start and ad-lib show as off-script.
+    { ...base, trackId: "t-narrated", filename: "Home studio post - narration.wav", status: "ENHANCED", createdAt: minutesAgo(20),
+      enhancedUrl, transcriptStatus: "READY", transcriptUrl: TRANSCRIPT_URL, words: proofreadWithPost, proofreadStatus: "DONE",
+      corrections: corrections(proofreadWithPost), transcriptRevision: 2,
+      post: { contentId: POSTS[0]!.contentId, title: POSTS[0]!.title, url: POSTS[0]!.url } },
     { ...base, trackId: "t-interview", filename: "Interview raw take.wav", status: "UPLOADED", createdAt: minutesAgo(60 * 26),
       transcriptStatus: "NONE" },
     { ...base, trackId: "t-voiceover", filename: "Voiceover draft 3.m4a", contentType: "audio/x-m4a", status: "ENHANCING",
@@ -71,7 +106,7 @@ function seed(): MockTrack[] {
 
 export function createMockApi(): ApiClient {
   const tracks = seed();
-  for (const track of tracks) track.cuts = JSON.parse(sessionStorage.getItem(cutsKey(track.trackId)) ?? "[]") as Cut[];
+  for (const track of tracks) Object.assign(track, savedEdits(track.trackId));
   let nextId = 1;
 
   function find(trackId: string): MockTrack {
@@ -107,7 +142,7 @@ export function createMockApi(): ApiClient {
       track.export = fails ? { ...track.export, status: "FAILED" } : {
         ...track.export, status: "READY",
         audioUrl: track.export.source === "enhanced" ? track.enhancedUrl : track.rawUrl,
-        captionsUrl: track.transcriptStatus === "READY" ? sampleCaptionsUrl(track.words ?? [], track.cuts) : undefined,
+        captionsUrl: track.transcriptStatus === "READY" ? sampleCaptionsUrl(track.words ?? [], track.cuts, track.inserts) : undefined,
       };
     }
     return track;
@@ -115,7 +150,7 @@ export function createMockApi(): ApiClient {
 
   const view = (track: MockTrack): Track => {
     const { enhanceDoneAt: _e, transcribeDoneAt: _t, exportDoneAt: _x, proofreadDoneAt: _p, uploadedUrl: _u, words: _w, ...shown } = track;
-    return { ...shown, cuts: [...shown.cuts], export: shown.export && { ...shown.export }, post: shown.post && { ...shown.post }, bookedEnabled: true };
+    return { ...shown, cuts: [...shown.cuts], inserts: [...shown.inserts], export: shown.export && { ...shown.export }, post: shown.post && { ...shown.post }, bookedEnabled: true };
   };
 
   const refuses = () => {
@@ -138,7 +173,7 @@ export function createMockApi(): ApiClient {
       await wait(200);
       const track: MockTrack = {
         trackId: `t-upload-${nextId++}`, filename: file.name, contentType: contentTypeOf(file) ?? file.type,
-        status: "UPLOADING", createdAt: new Date().toISOString(), transcriptStatus: "NONE", cuts: [],
+        status: "UPLOADING", createdAt: new Date().toISOString(), transcriptStatus: "NONE", cuts: [], inserts: [],
         proofreadStatus: "NONE", corrections: 0, transcriptRevision: 0,
       };
       tracks.push(track);
@@ -178,13 +213,23 @@ export function createMockApi(): ApiClient {
       // Uploaded files get the sample's transcript too: there is no recognizer in mock mode.
       return { words: structuredClone(words) };
     },
-    async saveCuts(trackId, cuts) {
+    async saveEdits(trackId, { cuts, inserts }) {
       await wait(300);
       if (sessionStorage.getItem(FAIL_SAVES_KEY)) throw new ApiError(500, "Internal error.");
       const track = find(trackId);
       track.cuts = cuts.map(({ start, end }) => ({ start, end }));
-      sessionStorage.setItem(cutsKey(trackId), JSON.stringify(track.cuts));
+      track.inserts = inserts.map(({ at, duration }) => ({ at, duration }));
+      sessionStorage.setItem(editsKey(trackId), JSON.stringify({ cuts: track.cuts, inserts: track.inserts }));
       return view(track);
+    },
+    async getOffScript(trackId) {
+      await wait(250);
+      const track = find(trackId);
+      if (track.transcriptStatus !== "READY" || !track.words) throw new ApiError(409, "The track has no transcript yet.");
+      if (!track.post) throw new ApiError(409, "No blog post is linked to this recording.");
+      const script = markdownToScript(POST_MARKDOWN[track.post.contentId] ?? "");
+      return { transcriptRevision: track.transcriptRevision, contentId: track.post.contentId, wordCount: track.words.length,
+        words: findOffScript(track.words, script) };
     },
     async startExport(trackId, { format, source }) {
       await wait(300);
@@ -194,7 +239,7 @@ export function createMockApi(): ApiClient {
       const enhanced = track.status === "ENHANCED";
       const chosen = source ?? (enhanced ? "enhanced" : "raw");
       if (chosen === "enhanced" && !enhanced) throw new ApiError(409, "The track has not been enhanced.");
-      track.export = { status: "RUNNING", format, source: chosen, startedAt: new Date().toISOString(), cutsDigest: cutsDigest(track.cuts) };
+      track.export = { status: "RUNNING", format, source: chosen, startedAt: new Date().toISOString(), cutsDigest: editsDigest(track.cuts, track.inserts) };
       track.exportDoneAt = Date.now() + EXPORT_MS;
       return view(track);
     },
@@ -252,11 +297,18 @@ export function createMockApi(): ApiClient {
   };
 }
 
+/** Saved edits from sessionStorage, in today's shape or the older bare cut list. */
+function savedEdits(trackId: string): Edits {
+  const saved = JSON.parse(sessionStorage.getItem(editsKey(trackId)) ?? sessionStorage.getItem(oldCutsKey(trackId)) ?? "[]") as Cut[] | Partial<Edits>;
+  return Array.isArray(saved) ? { cuts: saved, inserts: [] } : { cuts: saved.cuts ?? [], inserts: saved.inserts ?? [] };
+}
+
 /** A small .srt of the transcript's kept words, eight to a cue (the real worker groups them more carefully). */
-function sampleCaptionsUrl(words: readonly Word[], cuts: readonly Cut[]): string {
+function sampleCaptionsUrl(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[]): string {
   const deleted = deletedFromCuts(words, cuts);
   const kept = words.filter((_, i) => !deleted.has(i));
-  const time = (seconds: number) => new Date(Math.round(toEditedTime(cuts, seconds) * 1000)).toISOString().slice(11, 23).replace(".", ",");
+  const added = activeInserts(cuts, inserts);
+  const time = (seconds: number) => new Date(Math.round(toEditedTime(cuts, seconds, added) * 1000)).toISOString().slice(11, 23).replace(".", ",");
   const cues: string[] = [];
   for (let i = 0; i < kept.length; i += 8) {
     const group = kept.slice(i, i + 8);

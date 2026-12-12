@@ -24,6 +24,8 @@ export interface Track extends TrackSummary {
   transcriptUrl?: string;
   /** Ranges of the original audio removed by editing the transcript. Empty when unedited. */
   cuts: Cut[];
+  /** Silences added by editing the transcript. Empty when none. */
+  inserts: Insert[];
   /** The latest export of the edited audio, if any. */
   export?: TrackExport;
   /** Proofreading of the transcript, which starts by itself once the transcript is READY. */
@@ -59,7 +61,7 @@ export interface TrackExport {
   format: ExportFormat;
   source: ExportSource;
   startedAt: string;
-  /** cutsDigest() of the cut list the export renders; compare with the current one to see if it is out of date. */
+  /** editsDigest() of the cuts and inserts the export renders; compare with the current one to see if it is out of date. */
   cutsDigest: string;
   /** Presigned downloads, present once READY. Captions only when the track had a transcript. */
   audioUrl?: string;
@@ -70,6 +72,35 @@ export interface TrackExport {
 export interface Cut {
   start: number;
   end: number;
+}
+
+/**
+ * Silence added at a point of the original audio (seconds), before the word that starts there.
+ * Insert lists are sorted by `at`. One strictly inside a cut is ignored.
+ */
+export interface Insert {
+  at: number;
+  duration: number;
+}
+
+/** What the transcript editor saves. */
+export interface Edits {
+  cuts: Cut[];
+  inserts: Insert[];
+}
+
+/**
+ * Words of the transcript that do not line up with the linked post's text: ad-libs, false starts and
+ * all but the last take of a passage read more than once.
+ */
+export interface OffScript {
+  /** The transcript revision and post these indices are for. */
+  transcriptRevision: number;
+  contentId: string;
+  /** How many words the transcript had; the indices are only good for a transcript this long. */
+  wordCount: number;
+  /** Indices into the transcript's words, ascending. */
+  words: number[];
 }
 
 /** One recognised word. Times are in seconds; punctuation is attached to the text. */
@@ -95,8 +126,10 @@ export interface ApiClient {
   enhance(trackId: string): Promise<Track>;
   transcribe(trackId: string): Promise<Track>;
   getTranscript(track: Track): Promise<Transcript>;
-  /** Replaces the track's cut list. */
-  saveCuts(trackId: string, cuts: Cut[]): Promise<Track>;
+  /** Replaces the track's edits (cuts and inserts). */
+  saveEdits(trackId: string, edits: Edits): Promise<Track>;
+  /** The words that do not follow the linked post. Only for a track with a READY transcript and a linked post. */
+  getOffScript(trackId: string): Promise<OffScript>;
   /** Starts rendering the saved edits to a file. The source defaults to the enhanced audio when there is some. */
   startExport(trackId: string, options: { format: ExportFormat; source?: ExportSource }): Promise<Track>;
   /** Proofreads the transcript again, from Transcribe's words. */

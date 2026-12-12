@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
 import { handle, type Deps, type ExportJob, type HttpEvent, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
-import { cutsDigest } from "../src/edits.js";
+import { cutsDigest, editsDigest } from "../src/edits.js";
 import { BookedError, type Booked, type BlogPostWithText } from "../src/booked.js";
 
 function world() {
@@ -335,6 +335,61 @@ test("edits: another user cannot read or save a track's cuts", async () => {
   assert.equal((await call("bob", "GET /tracks/{trackId}", { trackId: "track-1" })).status, 404);
   assert.equal((await call(undefined, "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [] } })).status, 401);
   assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.cuts, [{ start: 1, end: 2 }]);
+});
+
+test("edits: inserts are saved with the cuts, default to none, and old bodies with only cuts still work", async () => {
+  const { call, tracks } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.inserts, []);
+  const cuts = [{ start: 1.15, end: 2.65 }];
+  const inserts = [{ at: 0.7, duration: 0.5 }, { at: 6, duration: 5 }];
+  const saved = await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts, inserts } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.track.inserts, inserts);
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.inserts, inserts);
+  // A track stored before inserts existed has none; a body without them clears them (the body is the whole edit).
+  tracks.set("alice/track-1", { ...tracks.get("alice/track-1")!, inserts: undefined });
+  assert.deepEqual((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.inserts, []);
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts, inserts } });
+  assert.equal((await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts } })).status, 200);
+  assert.deepEqual(tracks.get("alice/track-1")!.inserts, []);
+});
+
+test("edits: invalid insert lists are rejected with a reason and change nothing", async () => {
+  const { call } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  const kept = [{ at: 2, duration: 1 }];
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [], inserts: kept } });
+  const bad: [string, unknown][] = [
+    ["not an array", { at: 1, duration: 1 }],
+    ["too many", Array.from({ length: 1001 }, (_, i) => ({ at: i, duration: 0.5 }))],
+    ["item not an object", [3]],
+    ["string values", [{ at: "1", duration: 1 }]],
+    ["missing duration", [{ at: 1 }]],
+    ["negative at", [{ at: -1, duration: 1 }]],
+    ["too short", [{ at: 1, duration: 0.05 }]],
+    ["too long", [{ at: 1, duration: 5.5 }]],
+    ["zero", [{ at: 1, duration: 0 }]],
+    ["unsorted", [{ at: 5, duration: 1 }, { at: 1, duration: 1 }]],
+    ["two at one point", [{ at: 1, duration: 1 }, { at: 1, duration: 2 }]],
+  ];
+  for (const [name, inserts] of bad) {
+    const result = await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 9, end: 10 }], inserts } });
+    assert.equal(result.status, 400, name);
+    assert.match(result.body.message, /inserts/, name);
+  }
+  const track = (await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  assert.deepEqual([track.cuts, track.inserts], [[], kept]);
+});
+
+test("export: the digest covers inserts, and equals the cut digest without them", async () => {
+  const { call } = await uploaded();
+  const cuts = [{ start: 1, end: 2 }];
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts, inserts: [{ at: 3, duration: 0.5 }] } });
+  const started = await call("alice", exportRoute, { trackId: "track-1", body: { format: "wav" } });
+  assert.equal(started.body.track.export.cutsDigest, editsDigest(cuts, [{ at: 3, duration: 0.5 }]));
+  assert.notEqual(started.body.track.export.cutsDigest, cutsDigest(cuts));
+  assert.equal(editsDigest(cuts, []), cutsDigest(cuts));
 });
 
 test("saving edits while a status refresh is in flight keeps both changes", async () => {
@@ -808,4 +863,59 @@ test("booked: with no Booked API URL the feature is off: no posts, no linking, a
   assert.equal((await w.call("alice", "GET /posts")).status, 404);
   assert.equal((await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } })).status, 404);
   assert.equal((await w.call("alice", unlinkRoute, { trackId: "track-1" })).status, 200, "unlinking needs no Booked");
+});
+
+// Off-script audio
+
+const offScriptRoute = "GET /tracks/{trackId}/offscript";
+
+test("offscript: flags what the linked post does not have, for the words on screen, and follows new words and posts", async () => {
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  assert.equal((await w.call("alice", offScriptRoute, { trackId: "track-1" })).status, 409, "no transcript yet");
+  const track = w.tracks.get("alice/track-1")!;
+  w.tracks.set("alice/track-1", { ...track, transcriptStatus: "READY", transcriptRevision: 3 });
+  const text = "A quiet room, hold on let me check, and a mic.";
+  w.json.set(wordsKey, { words: text.split(" ").map((t, i) => ({ text: t, start: i, end: i + 0.5 })) });
+  const unlinked = await w.call("alice", offScriptRoute, { trackId: "track-1" });
+  assert.equal(unlinked.status, 409);
+  assert.match(unlinked.body.message, /No blog post/);
+
+  await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } }); // "Studio sound. A quiet room, and a mic."
+  const checked = await w.call("alice", offScriptRoute, { trackId: "track-1" });
+  assert.equal(checked.status, 200);
+  assert.deepEqual(checked.body.offScript, { transcriptRevision: 3, contentId: "c-2", wordCount: 11, words: [3, 4, 5, 6, 7] });
+
+  // New words (proofreading, a revert) are read again: the result is always for the current words.json.
+  w.json.set(wordsKey, { words: "A quiet room, and a mic.".split(" ").map((t, i) => ({ text: t, start: i, end: i + 0.5 })) });
+  w.tracks.set("alice/track-1", { ...w.tracks.get("alice/track-1")!, transcriptRevision: 4 });
+  assert.deepEqual((await w.call("alice", offScriptRoute, { trackId: "track-1" })).body.offScript,
+    { transcriptRevision: 4, contentId: "c-2", wordCount: 6, words: [] });
+
+  assert.equal((await w.call("bob", offScriptRoute, { trackId: "track-1" })).status, 404);
+  await w.call("alice", unlinkRoute, { trackId: "track-1" });
+  assert.equal((await w.call("alice", offScriptRoute, { trackId: "track-1" })).status, 409);
+});
+
+test("offscript: a post whose text is missing or belongs to another post is a 409, not a guess", async () => {
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  w.tracks.set("alice/track-1", { ...w.tracks.get("alice/track-1")!, transcriptStatus: "READY", post: { contentId: "c-2", title: "t", url: null } });
+  w.json.set(wordsKey, { words: [] });
+  const missing = await w.call("alice", offScriptRoute, { trackId: "track-1" });
+  assert.equal(missing.status, 409);
+  assert.match(missing.body.message, /Link the post again/);
+  w.json.set(scriptKey, { contentId: "c-9", script: "Other text." });
+  assert.equal((await w.call("alice", offScriptRoute, { trackId: "track-1" })).status, 409);
+  // Storage that throws for a missing object (S3's NoSuchKey) reads as missing too.
+  w.json.delete(scriptKey);
+  const getJson = w.deps.storage.getJson;
+  w.deps.storage.getJson = async (key) => { if (key === scriptKey) throw new Error("NoSuchKey"); return getJson(key); };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal((await w.call("alice", offScriptRoute, { trackId: "track-1" })).status, 409);
+  } finally {
+    console.error = originalError;
+  }
 });

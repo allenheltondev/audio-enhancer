@@ -1,9 +1,9 @@
 // SubRip (.srt) captions for an edited track, built from the transcript's words.
 //
 // Words the edit removed are dropped (the same rule the editor uses to show them as deleted), and the
-// rest are timed on the edited timeline, which is what the exported audio plays.
+// rest are timed on the edited timeline, which is what the exported audio plays (added pauses included).
 
-import { deletedFromCuts, toEditedTime, type Cut } from "./edits.js";
+import { activeInserts, deletedFromCuts, toEditedTime, type Cut, type Insert } from "./edits.js";
 import type { Word } from "./transcript.js";
 
 const MAX_LINE = 42;
@@ -33,10 +33,12 @@ export function wrap(texts: readonly string[]): string[] | undefined {
 const endsSentence = (text: string) => /[.?!…]["'”’)\]]*$/.test(text);
 
 /** Groups kept words into cues: a new cue on a speaker change, a long pause, after a sentence, or when one is full. */
-export function cuesFor(words: readonly Word[], cuts: readonly Cut[]): Cue[] {
+export function cuesFor(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): Cue[] {
   const deleted = deletedFromCuts(words, cuts);
-  const kept: Timed[] = words.filter((_, i) => !deleted.has(i))
-    .map((word) => ({ text: word.text, start: toEditedTime(cuts, word.start), end: toEditedTime(cuts, word.end), speaker: word.speaker }));
+  const added = activeInserts(cuts, inserts);
+  const kept: Timed[] = words.filter((_, i) => !deleted.has(i)).map((word) => ({
+    text: word.text, start: toEditedTime(cuts, word.start, added), end: toEditedTime(cuts, word.end, added), speaker: word.speaker,
+  }));
 
   const groups: Timed[][] = [];
   let current: Timed[] = [];
@@ -69,8 +71,8 @@ export function srtTime(seconds: number): string {
 }
 
 /** The .srt text, or "" when no words are left after the edit. */
-export function buildSrt(words: readonly Word[], cuts: readonly Cut[]): string {
-  return cuesFor(words, cuts)
+export function buildSrt(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): string {
+  return cuesFor(words, cuts, inserts)
     .map((cue, i) => `${i + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.lines.join("\n")}\n`)
     .join("\n");
 }

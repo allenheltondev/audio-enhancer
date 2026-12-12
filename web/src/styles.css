@@ -125,8 +125,57 @@
     text-decoration: line-through rgb(var(--error-500) / 0.7); text-decoration-thickness: 1.5px;
   }
   .w.cut:hover { opacity: 1; }
+  /* Off-script (not in the linked post): a warm tint with a dashed underline, distinct from deleted
+     (struck through), corrected (solid green underline) and unsure (dotted) words. */
+  .w.offscript {
+    background: rgb(var(--warning-100) / 0.8);
+    text-decoration: underline dashed rgb(var(--warning-600)); text-decoration-thickness: 1.5px; text-underline-offset: 0.22em;
+  }
+  .w.offscript.active { background: rgb(var(--primary-100)); }
   /* Distinct from the azure playback highlight. */
   .transcript ::selection { background: rgb(var(--warning-200) / 0.7); }
+
+  /* Pause markers between words: the pause's length, a shortened one with its old length struck, an
+     added one with a plus. Small mono chips so they read as timing, not text. */
+  .pause-mark {
+    display: inline-flex; align-items: center; gap: 0.25em; vertical-align: 0.1em;
+    padding: 0 0.4em; border: 1px dashed rgb(var(--border)); border-radius: var(--radius-full);
+    background: rgb(var(--muted) / 0.6); color: rgb(var(--muted-foreground));
+    font: 500 0.6875rem/1.5 var(--font-mono); cursor: pointer; user-select: none;
+    transition: background-color 0.15s ease-out, color 0.15s ease-out;
+  }
+  .pause-mark:hover, .pause-mark[aria-expanded="true"] { background: rgb(var(--muted)); color: rgb(var(--foreground)); }
+  .pause-mark:focus-visible { outline: 2px solid rgb(var(--primary-500)); outline-offset: 1px; }
+  .pause-mark s { opacity: 0.7; text-decoration-color: rgb(var(--error-500) / 0.8); }
+  .pause-shortened { border-style: solid; border-color: rgb(var(--primary-300)); color: rgb(var(--primary-800)); background: rgb(var(--primary-50)); }
+  .pause-added { border-style: solid; border-color: rgb(var(--success-300)); color: rgb(var(--success-800)); background: rgb(var(--success-50)); }
+  .pause-removed { opacity: 0.6; text-decoration: line-through rgb(var(--error-500) / 0.7); cursor: default; }
+  button.pause-removed { cursor: pointer; }
+
+  /* The pause editor: a dark chip under its marker, like the selection tools above words. */
+  .pause-editor {
+    position: absolute; z-index: 13; transform: translate(-50%, 6px);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 300px; padding: 6px 6px 6px 0.75rem;
+    background: rgb(var(--foreground)); color: rgb(var(--background));
+    border-radius: var(--radius-lg); box-shadow: var(--shadow-medium);
+    font: 500 0.8125rem/1.3 var(--font-sans); user-select: none; animation: pop 0.12s ease-out;
+  }
+  .pause-editor-title { flex-basis: 100%; font-weight: 700; padding: 2px 0 4px; }
+  .pause-editor-where { font-weight: 500; opacity: 0.8; }
+  .pause-editor-field { display: inline-flex; align-items: center; gap: 0.375rem; margin-right: 0.25rem; }
+  .pause-editor input {
+    width: 4.5rem; min-height: 2.25rem; padding: 0 0.5rem; border: 1px solid rgb(var(--background) / 0.3); border-radius: var(--radius);
+    background: rgb(var(--background) / 0.12); color: inherit; font: 600 0.8125rem var(--font-mono);
+  }
+  .pause-editor input:focus-visible { outline: 2px solid rgb(var(--primary-400)); outline-offset: 0; }
+  .pause-editor input[aria-invalid="true"] { border-color: rgb(var(--error-400)); }
+  .pause-editor button {
+    display: inline-flex; align-items: center; gap: 0.375rem; min-height: 2.25rem; padding: 0 0.625rem;
+    border: 0; border-radius: var(--radius); background: rgb(var(--background) / 0.14); color: inherit; font-weight: 600; cursor: pointer;
+  }
+  .pause-editor button:hover:not(:disabled) { background: rgb(var(--background) / 0.24); }
+  .pause-editor button:disabled { cursor: default; opacity: 0.5; }
+  .pause-editor-error { flex-basis: 100%; color: rgb(var(--error-300)); font-size: 0.75rem; }
 
   /* Dark chips above the text: the selected words' actions, and what Transcribe heard for a corrected word.
      Foreground on background inverts with the theme, so they stand out in both. */
@@ -167,6 +216,11 @@
   .edit-notice { color: rgb(var(--foreground)); }
   .edit-notice + * { padding-left: 0.5rem; border-left: 1px solid rgb(var(--border)); }
   @media (max-width: 560px) { .edit-hint { display: none; } }
+  .offscript-tools { display: inline-flex; align-items: center; gap: 0.125rem; padding-left: 0.5rem; border-left: 1px solid rgb(var(--border)); }
+  .offscript-count {
+    padding: 0.125rem 0.5rem; border-radius: var(--radius-full); white-space: nowrap;
+    background: rgb(var(--warning-100)); color: rgb(var(--warning-800)); font-weight: 600;
+  }
 
   .follow-button {
     position: fixed; left: 50%; transform: translateX(-50%); z-index: 15;
@@ -193,6 +247,10 @@
     position: absolute; top: 50%; height: 10px; min-width: 2px; transform: translateY(-50%); pointer-events: none;
     border-radius: var(--radius-sm); background: repeating-linear-gradient(135deg, rgb(var(--error-500)) 0 2px, transparent 2px 4px);
     opacity: 0.6;
+  }
+  .scrubber-insert {
+    position: absolute; top: 50%; width: 3px; height: 12px; transform: translate(-50%, -50%); pointer-events: none;
+    border-radius: var(--radius-sm); background: rgb(var(--success-600)); opacity: 0.8;
   }
   .scrubber { flex: 1; min-width: 60px; height: 2.75rem; margin: 0; background: transparent; appearance: none; -webkit-appearance: none; cursor: pointer; }
   .scrubber:disabled { cursor: default; opacity: 0.5; }

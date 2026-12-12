@@ -1,5 +1,6 @@
 // Builds the mock-mode sample: a short two-voice conversation, with a few filler words for the
-// "Remove filler words" action to find, and its word-timed transcript.
+// "Remove filler words" action to find, long pauses for the pause tools, a false start and an
+// ad-lib that are not in the blog post it narrates (off-script), and its word-timed transcript.
 // Needs espeak-ng and ffmpeg. Run with `npm run sample`; the output is committed, so this only
 // needs re-running if the script changes.
 //
@@ -20,10 +21,11 @@ const VOICES = { spk_0: "en-us", spk_1: "en-us+f3" };
 /** [speaker, pause before (seconds), text] */
 const LINES = [
   ["spk_0", 0, "Welcome back to the show. Today we are talking about how to make a home recording sound like it came from a studio."],
-  ["spk_0", 1.3, "The trick is not expensive gear."],
-  ["spk_1", 0.3, "So, uh, what is it, then?"],
-  ["spk_0", 0.3, "Mostly, um, it is a quiet room, a steady distance from the microphone, and a little help from software."],
-  ["spk_1", 0.3, "Hmm. That sounds easy enough. Let's try it."],
+  ["spk_0", 1.8, "The trick is not, the trick is not expensive gear."],
+  ["spk_0", 0.8, "Hold on, let me check my levels real quick."],
+  ["spk_1", 1.2, "So, uh, what is it, then?"],
+  ["spk_0", 0.6, "Mostly, um, it is a quiet room, a steady distance from the microphone, and a little help from software."],
+  ["spk_1", 2.4, "Hmm. That sounds easy enough. Let's try it."],
 ];
 /** Words the fake recognizer is "unsure" about. */
 const LOW_CONFIDENCE = new Set(["Mostly,", "microphone,"]);

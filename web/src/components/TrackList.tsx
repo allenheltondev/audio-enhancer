@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card, Container, EmptyState, ErrorState, Skeleton, Spinner, StatusBadge, cx, type StatusBadgeTone } from "@readysetcloud/ui";
-import { uploadProblem, type ApiClient, type TrackStatus, type TrackSummary } from "../api/types";
+import { uploadProblem, type ApiClient, type TrackSummary } from "../api/types";
 import { trackHref } from "../router";
+import { formatTime } from "../transcript/timeline";
 import { AlertIcon, CheckIcon, UploadIcon, WaveIcon } from "./icons";
 
 interface Upload {
@@ -109,20 +110,26 @@ export function TrackList({ api }: { api: ApiClient }) {
           ) : tracks.length === 0 ? (
             <Card><EmptyState icon={<WaveIcon size={28} />} title="No recordings yet" description="Upload one to get started." /></Card>
           ) : (
-            <Card className="track-list">
-              <ul>
-                {tracks.map((t) => (
-                  <li key={t.trackId}>
-                    <a className="track-row" href={trackHref(t.trackId)}>
-                      <span className="track-icon"><WaveIcon /></span>
-                      <span className="min-w-0 truncate font-semibold">{t.filename}</span>
-                      <span className="track-date">{formatDate(t.createdAt)}</span>
-                      <TrackStatusBadge status={t.status} uploading={uploading.has(t.filename) && t.status === "UPLOADING"} />
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </Card>
+            <>
+              <Totals tracks={tracks} />
+              <Card className="track-list">
+                <ul>
+                  {tracks.map((t) => (
+                    <li key={t.trackId}>
+                      <a className="track-row" href={trackHref(t.trackId)}>
+                        <span className="track-icon"><WaveIcon /></span>
+                        <span className="track-name">
+                          <span className="truncate font-semibold">{t.postTitle ?? t.filename}</span>
+                          <span className="track-sub truncate">{t.postTitle ? `${t.filename} · ` : ""}{formatDate(t.createdAt)}</span>
+                        </span>
+                        <TrackLength track={t} />
+                        <StageBadge track={t} uploading={uploading.has(t.filename) && t.status === "UPLOADING"} />
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            </>
           )}
         </section>
       </Container>
@@ -130,18 +137,54 @@ export function TrackList({ api }: { api: ApiClient }) {
   );
 }
 
-const STATUS: Record<TrackStatus, { label: string; tone: StatusBadgeTone }> = {
-  UPLOADING: { label: "Upload not finished", tone: "neutral" },
-  UPLOADED: { label: "Not enhanced", tone: "neutral" },
-  ENHANCING: { label: "Enhancing", tone: "warning" },
-  ENHANCED: { label: "Enhanced", tone: "success" },
-  FAILED: { label: "Failed", tone: "error" },
-};
+type Stage = { label: string; tone: StatusBadgeTone; working?: boolean; done?: boolean };
 
-function TrackStatusBadge({ status, uploading }: { status: TrackStatus; uploading?: boolean }) {
-  const { label, tone } = uploading ? { label: "Uploading", tone: "primary" as const } : STATUS[status];
+/** The one thing to know about a recording in the list: what is happening, or what it is waiting for. */
+function stageOf(t: TrackSummary): Stage {
+  if (t.status === "FAILED" || t.transcriptStatus === "FAILED" || t.proofreadStatus === "FAILED" || t.exportStatus === "FAILED") {
+    return { label: "Needs attention", tone: "error" };
+  }
+  if (t.status === "UPLOADING") return { label: "Upload not finished", tone: "neutral" };
+  if (t.status === "ENHANCING") return { label: "Enhancing", tone: "warning", working: true };
+  if (t.transcriptStatus === "TRANSCRIBING") return { label: "Transcribing", tone: "warning", working: true };
+  if (t.proofreadStatus === "RUNNING") return { label: "Proofreading", tone: "warning", working: true };
+  if (t.exportStatus === "RUNNING") return { label: "Exporting", tone: "warning", working: true };
+  if (t.transcriptStatus !== undefined && t.transcriptStatus !== "READY") return { label: "No transcript yet", tone: "neutral" };
+  if (t.exportCurrent) return { label: "Exported", tone: "success", done: true };
+  if (t.edited || t.exportStatus === "READY") return { label: "Ready to export", tone: "primary" };
+  return { label: "Ready to edit", tone: "neutral" };
+}
+
+function StageBadge({ track, uploading }: { track: TrackSummary; uploading?: boolean }) {
+  const { label, tone, working } = uploading ? { label: "Uploading", tone: "primary" as const, working: true } : stageOf(track);
+  return <StatusBadge tone={tone} role="none" icon={working ? <Spinner /> : undefined}>{label}</StatusBadge>;
+}
+
+/** The recording's length, and what the edits bring it to. */
+function TrackLength({ track }: { track: TrackSummary }) {
+  if (track.duration === undefined) return <span className="track-length" />;
+  const changed = track.editedDuration !== undefined && Math.abs(track.editedDuration - track.duration) >= 0.5;
   return (
-    <StatusBadge tone={tone} role="none" icon={status === "ENHANCING" || uploading ? <Spinner /> : undefined}>{label}</StatusBadge>
+    <span className="track-length" aria-label={changed
+      ? `${formatTime(track.duration)} recorded, ${formatTime(track.editedDuration!)} after edits` : `${formatTime(track.duration)} long`}>
+      {changed ? <><s>{formatTime(track.duration)}</s> {formatTime(track.editedDuration!)}</> : formatTime(track.duration)}
+    </span>
+  );
+}
+
+/** Three numbers for a narrator: what is left to finish, what is done, and how much audio that is. */
+function Totals({ tracks }: { tracks: TrackSummary[] }) {
+  const exported = tracks.filter((t) => stageOf(t).done);
+  const minutes = Math.round(exported.reduce((sum, t) => sum + (t.editedDuration ?? t.duration ?? 0), 0) / 60);
+  const items: [string, string | number][] = [
+    ["To finish", tracks.length - exported.length],
+    ["Exported", exported.length],
+    ["Narration exported", `${minutes} min`],
+  ];
+  return (
+    <dl className="track-totals">
+      {items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+    </dl>
   );
 }
 

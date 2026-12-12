@@ -551,6 +551,28 @@ async function proofreadDone(w: Awaited<ReturnType<typeof transcribed>>) {
   w.tracks.set("alice/track-1", { ...track, proofreadStatus: "DONE", proofreadCorrections: 2, transcriptRevision: (track.transcriptRevision ?? 0) + 1 });
 }
 
+test("list: each recording says where it stands and how long it is, and finished work is noticed there", async () => {
+  const w = await transcribed();
+  // Nothing has opened the track since transcription finished: the list itself notices.
+  const [first] = (await w.call("alice", "GET /tracks")).body.tracks;
+  const length = normalizeTranscript(providerOutput).words.at(-1)!.end;
+  assert.equal(first.transcriptStatus, "READY");
+  assert.equal(first.proofreadStatus, "RUNNING");
+  assert.equal(first.duration, length);
+  assert.equal(first.editedDuration, length);
+  assert.equal(first.edited, false);
+  assert.equal(first.exportCurrent, false);
+  assert.equal(first.postTitle, undefined);
+  assert.equal(first.userId, undefined, "summaries carry no storage details");
+  assert.equal(first.rawKey, undefined);
+
+  const cut = { start: 0, end: Math.min(0.25, length / 2) };
+  assert.equal((await w.call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [cut] } })).status, 200);
+  const [edited] = (await w.call("alice", "GET /tracks")).body.tracks;
+  assert.equal(edited.edited, true);
+  assert.ok(Math.abs(edited.editedDuration - (length - cut.end)) < 1e-9);
+});
+
 test("proofread: starts automatically when the transcript becomes READY", async () => {
   const w = await transcribed();
   const before = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;

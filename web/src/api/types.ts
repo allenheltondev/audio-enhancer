@@ -5,14 +5,30 @@ export type TrackStatus = "UPLOADING" | "UPLOADED" | "ENHANCING" | "ENHANCED" | 
 export type TranscriptStatus = "NONE" | "TRANSCRIBING" | "READY" | "FAILED";
 export type ProofreadStatus = "NONE" | "RUNNING" | "DONE" | "FAILED";
 
-export interface TrackSummary {
+interface TrackBase {
   trackId: string;
   filename: string;
   status: TrackStatus;
   createdAt: string;
 }
 
-export interface Track extends TrackSummary {
+/** One row of the recordings list: where the recording stands and how long it is. */
+export interface TrackSummary extends TrackBase {
+  transcriptStatus?: TranscriptStatus;
+  proofreadStatus?: ProofreadStatus;
+  /** The linked blog post's title, if any. */
+  postTitle?: string;
+  /** Seconds, known once the recording is transcribed. */
+  duration?: number;
+  /** Seconds once the cuts and added pauses are applied. */
+  editedDuration?: number;
+  edited?: boolean;
+  exportStatus?: "RUNNING" | "READY" | "FAILED";
+  /** Whether the latest export has the edits as they are now. */
+  exportCurrent?: boolean;
+}
+
+export interface Track extends TrackBase {
   contentType: string;
   /** Presigned, expires after ~15 minutes. Present once the upload has finished. */
   rawUrl?: string;

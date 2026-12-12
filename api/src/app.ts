@@ -2,7 +2,7 @@
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
 import { BookedError, type Booked } from "./booked.js";
-import { editsDigest, type Cut, type Insert } from "./edits.js";
+import { activeInserts, editsDigest, type Cut, type Insert } from "./edits.js";
 import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
@@ -58,6 +58,8 @@ export interface Track {
   transcriptRevision?: number;
   /** The Booked blog post this recording narrates. Its spoken text is in script.json, which proofreading reads. */
   post?: LinkedPost;
+  /** Length of the recording in seconds, taken as the end of its last transcribed word. */
+  duration?: number;
 }
 
 export interface LinkedPost { contentId: string; title: string; url: string | null }
@@ -310,7 +312,7 @@ async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
   const words = normalizeTranscript(await deps.storage.getJson(transcriptKey(track, "provider.json")));
   await deps.storage.putJson(transcriptKey(track, "words.raw.json"), words);
   await deps.storage.putJson(transcriptKey(track, "words.json"), words);
-  const ready = await deps.tracks.patch(track, { transcriptStatus: "READY", ...nextRevision(track), proofreadCorrections: 0, ...proofreadRunning(deps) });
+  const ready = await deps.tracks.patch(track, { transcriptStatus: "READY", duration: words.words.at(-1)?.end, ...nextRevision(track), proofreadCorrections: 0, ...proofreadRunning(deps) });
   await trackActivity(deps.activity, track.userId, "recording.transcribed", `${track.trackId}:${track.transcriptJob}`);
   return (await invokeProofreader(deps, ready)).track;
 }
@@ -385,6 +387,47 @@ async function exportView(deps: Deps, track: Track) {
   };
 }
 
+/** Whether anything is still running for the track, so its stored state may be behind. */
+const inFlight = (track: Track) => track.status === "UPLOADING" || track.status === "ENHANCING" || track.transcriptStatus === "TRANSCRIBING"
+  || track.proofreadStatus === "RUNNING" || track.export?.status === "RUNNING";
+
+/**
+ * One row of the recordings list: where the recording stands and how long it is. Tracks with work in
+ * flight are brought up to date first, so the list does not show a job as running after it has finished.
+ * A failure to do so is not worth failing the whole list for.
+ */
+async function summarize(deps: Deps, stored: Track) {
+  let track = stored;
+  try {
+    if (inFlight(track)) {
+      track = await refreshProofread(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, track)))));
+    }
+    if (track.transcriptStatus === "READY" && track.duration === undefined) {
+      // Transcribed before durations were kept: read it once from the words.
+      const duration = wordsOf(await deps.storage.getJson(transcriptKey(track, "words.json"))).at(-1)?.end;
+      if (duration !== undefined) track = await deps.tracks.patch(track, { duration });
+    }
+  } catch (cause) {
+    console.error("Could not bring a track up to date for the list", cause);
+  }
+  const cuts = track.cuts ?? [];
+  const inserts = track.inserts ?? [];
+  const removed = cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0);
+  const added = activeInserts(cuts, inserts).reduce((sum, insert) => sum + insert.duration, 0);
+  return {
+    trackId: track.trackId, filename: track.filename, status: track.status, createdAt: track.createdAt,
+    transcriptStatus: track.transcriptStatus ?? "NONE",
+    proofreadStatus: track.proofreadStatus ?? "NONE",
+    postTitle: track.post?.title,
+    duration: track.duration,
+    editedDuration: track.duration === undefined ? undefined : Math.max(0, track.duration - removed + added),
+    edited: cuts.length + inserts.length > 0,
+    exportStatus: track.export?.status,
+    /** Whether the latest export has the edits as they are now. */
+    exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(cuts, inserts),
+  };
+}
+
 async function view(deps: Deps, track: Track) {
   const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, export: _export,
     proofreadJob: _proofreadJob, proofreadCorrections, ...shown } = track;
@@ -441,7 +484,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     }
     case "GET /tracks": {
       const tracks = await deps.tracks.list(userId);
-      return json(200, { tracks: tracks.map(({ trackId: id, filename, status, createdAt }) => ({ trackId: id, filename, status, createdAt })) });
+      return json(200, { tracks: await Promise.all(tracks.map((track) => summarize(deps, track))) });
     }
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);

@@ -163,7 +163,18 @@ export function createMockApi(): ApiClient {
     async listTracks() {
       await wait(250);
       return [...tracks].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map(({ trackId, filename, status, createdAt }) => ({ trackId, filename, status, createdAt }));
+        .map((track) => {
+          const duration = track.words?.at(-1)?.end;
+          const removed = track.cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0);
+          const added = activeInserts(track.cuts, track.inserts).reduce((sum, insert) => sum + insert.duration, 0);
+          return {
+            trackId: track.trackId, filename: track.filename, status: track.status, createdAt: track.createdAt,
+            transcriptStatus: track.transcriptStatus, proofreadStatus: track.proofreadStatus, postTitle: track.post?.title,
+            duration, editedDuration: duration === undefined ? undefined : Math.max(0, duration - removed + added),
+            edited: track.cuts.length + track.inserts.length > 0, exportStatus: track.export?.status,
+            exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(track.cuts, track.inserts),
+          };
+        });
     },
     async getTrack(trackId) {
       await wait(150);

@@ -47,10 +47,16 @@
     display: grid; place-items: center; width: 2.25rem; height: 2.25rem;
     border-radius: var(--radius); background: rgb(var(--primary-50)); color: rgb(var(--primary-700));
   }
-  .track-date { color: rgb(var(--muted-foreground)); font-size: 0.8125rem; white-space: nowrap; }
+  .track-name { display: flex; flex-direction: column; min-width: 0; }
+  .track-sub, .track-length { color: rgb(var(--muted-foreground)); font-size: 0.8125rem; white-space: nowrap; }
+  .track-length { font-variant-numeric: tabular-nums; text-align: right; }
+  .track-length s { opacity: 0.65; }
+  .track-totals { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; margin: 0 0 0.875rem; }
+  .track-totals dt { color: rgb(var(--muted-foreground)); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+  .track-totals dd { margin: 0; font-family: var(--font-display); font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
   @media (max-width: 560px) {
-    .track-date { display: none; }
     a.track-row { grid-template-columns: auto 1fr auto; }
+    a.track-row > :last-child { grid-column: 2 / -1; justify-self: start; }
   }
 
   /* ---------- Job cards ---------- */

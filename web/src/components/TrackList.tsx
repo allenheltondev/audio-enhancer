@@ -12,8 +12,13 @@ interface Upload {
   trackId?: string;
 }
 
+/** The list as last loaded, so coming back from a recording shows it at once while it is fetched again. */
+let lastTracks: TrackSummary[] | undefined;
+/** Called when the user signs out, so the next person on this tab never sees the previous list. */
+export function forgetTracks() { lastTracks = undefined; }
+
 export function TrackList({ api }: { api: ApiClient }) {
-  const [tracks, setTracks] = useState<TrackSummary[]>();
+  const [tracks, setTracks] = useState<TrackSummary[] | undefined>(lastTracks);
   const [loadError, setLoadError] = useState<string>();
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -22,7 +27,7 @@ export function TrackList({ api }: { api: ApiClient }) {
   const dragDepth = useRef(0);
 
   const refresh = useCallback(() => {
-    api.listTracks().then((list) => { setTracks(list); setLoadError(undefined); })
+    api.listTracks().then((list) => { lastTracks = list; setTracks(list); setLoadError(undefined); })
       .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)));
   }, [api]);
   useEffect(refresh, [refresh]);

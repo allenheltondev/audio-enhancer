@@ -118,6 +118,8 @@ Resources:
           - http://localhost:5173
         AllowMethods: [GET, POST, PUT, DELETE]
         AllowHeaders: [authorization, content-type]
+        # Without this the browser asks permission again before nearly every request, doubling each round trip.
+        MaxAge: 7200
       Auth:
         DefaultAuthorizer: Cognito
         Authorizers:
@@ -172,7 +174,8 @@ Resources:
       Handler: src/lambda.handler
       Runtime: nodejs24.x
       Timeout: 15
-      MemorySize: 256
+      # More memory also means more CPU: the first request after an idle spell starts several AWS clients.
+      MemorySize: 1024
       Environment:
         Variables:
           TRACKS_TABLE: !Ref TracksTable

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { AppNav, Badge, Container } from "@readysetcloud/ui";
-import { TrackList } from "./components/TrackList";
+import { TrackList, forgetTracks } from "./components/TrackList";
 import { TrackPage } from "./components/TrackPage";
 import { parseRoute, useHash } from "./router";
 import type { Services } from "./services";
@@ -12,6 +12,7 @@ export function App({ services: { api, auth, mock } }: { services: Services }) {
 
   // Signed in on a sign-in screen (just now, or from another tab or RSC app): go to the recordings.
   useEffect(() => { if (signedIn && route.name === "auth") location.replace("#/"); }, [signedIn, route.name]);
+  useEffect(() => { if (!signedIn) forgetTracks(); }, [signedIn]);
 
   return (
     <>

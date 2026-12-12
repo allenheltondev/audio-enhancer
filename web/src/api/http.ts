@@ -19,14 +19,15 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
 
   return {
     async listTracks() {
-      return (await request<{ tracks: TrackSummary[] }>("GET", "/tracks")).tracks;
+      const data = await request<{ tracks: TrackSummary[]; bookedEnabled?: boolean }>("GET", "/tracks");
+      return { tracks: data.tracks, bookedEnabled: !!data.bookedEnabled };
     },
     async getTrack(trackId) {
       return track(await request("GET", `/tracks/${encodeURIComponent(trackId)}`));
     },
-    async uploadTrack(file, onProgress) {
+    async uploadTrack(file, onProgress, contentId) {
       const created = await request<{ track: Track; upload: { url: string; fields: Record<string, string> } }>(
-        "POST", "/tracks", { filename: file.name, contentType: contentTypeOf(file) });
+        "POST", "/tracks", { filename: file.name, contentType: contentTypeOf(file), contentId });
       const form = new FormData();
       for (const [name, value] of Object.entries(created.upload.fields)) form.append(name, value);
       form.append("file", file); // S3 ignores fields after the file, so it goes last

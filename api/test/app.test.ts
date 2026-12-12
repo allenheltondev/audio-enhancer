@@ -910,6 +910,26 @@ test("booked: linking a post to a transcribed track proofreads again, replacing 
   assert.equal(w.proofreads.length, 2, "unlinking does not start one");
 });
 
+test("booked: a recording started from a post is linked before any audio arrives", async () => {
+  const w = bookedWorld();
+  const created = await w.call("alice", "POST /tracks", { body: { ...upload, contentId: "c-2" } });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.track.post.contentId, "c-2");
+  assert.equal(w.tracks.get("alice/track-1")!.post!.contentId, "c-2");
+  assert.ok([...w.json.keys()].some((key) => key.includes("track-1") && key.includes("script")), "the post's text is saved for proofreading");
+  const list = await w.call("alice", "GET /tracks");
+  assert.equal(list.body.bookedEnabled, true);
+  assert.equal(list.body.tracks[0].postTitle, created.body.track.post.title);
+
+  const missing = await w.call("alice", "POST /tracks", { body: { ...upload, contentId: "nope" } });
+  assert.equal(missing.status, 404);
+  assert.equal(w.tracks.size, 1, "no recording is created when the post cannot be read");
+
+  const off = world();
+  assert.equal((await off.call("alice", "POST /tracks", { body: { ...upload, contentId: "c-2" } })).status, 404, "Booked is not connected");
+  assert.equal((await off.call("alice", "GET /tracks")).body.bookedEnabled, false);
+});
+
 test("offscript: flags what the linked post does not have, for the words on screen, and follows new words and posts", async () => {
   const w = bookedWorld();
   await w.call("alice", "POST /tracks", { body: upload });

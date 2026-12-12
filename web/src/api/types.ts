@@ -135,10 +135,11 @@ export interface Transcript {
 }
 
 export interface ApiClient {
-  listTracks(): Promise<TrackSummary[]>;
+  /** The recordings, newest first, and whether blog posts can be linked (the API is connected to Booked). */
+  listTracks(): Promise<{ tracks: TrackSummary[]; bookedEnabled: boolean }>;
   getTrack(trackId: string): Promise<Track>;
-  /** Creates the track and uploads the file, reporting progress as a 0-1 fraction. */
-  uploadTrack(file: File, onProgress: (fraction: number) => void): Promise<Track>;
+  /** Creates the track and uploads the file, reporting progress as a 0-1 fraction. With a post id, the track starts linked to that post. */
+  uploadTrack(file: File, onProgress: (fraction: number) => void, contentId?: string): Promise<Track>;
   enhance(trackId: string): Promise<Track>;
   transcribe(trackId: string): Promise<Track>;
   getTranscript(track: Track): Promise<Transcript>;

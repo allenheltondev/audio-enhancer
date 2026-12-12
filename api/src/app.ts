@@ -462,6 +462,21 @@ function bookedError(cause: unknown): HttpResult {
 
 const BOOKED_OFF = "Linking blog posts is not set up (no Booked API URL).";
 
+/** Reads a post from Booked and saves its spoken text for the track, or answers why it cannot be linked. */
+async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentId: string): Promise<LinkedPost | HttpResult> {
+  let post;
+  try {
+    post = await deps.booked!.getPost(event.headers?.authorization ?? "", contentId);
+  } catch (cause) {
+    return bookedError(cause);
+  }
+  const script = markdownToScript(post.markdown);
+  if (!script) return error(422, "That post has no text to compare the recording with.");
+  // The script first, so a track that names a post always has its text.
+  await deps.storage.putJson(scriptKey(track), { contentId: post.contentId, script });
+  return { contentId: post.contentId, title: post.title, url: post.url };
+}
+
 export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> {
   const userId = event.requestContext.authorizer?.jwt?.claims?.sub;
   if (typeof userId !== "string" || userId.length === 0) return error(401, "Authentication is required.");
@@ -474,17 +489,26 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const contentType = body?.contentType;
       if (typeof filename !== "string" || filename.length === 0 || filename.length > 200) return error(400, "filename is required (1-200 characters).");
       if (typeof contentType !== "string" || !CONTENT_TYPES.includes(contentType)) return error(400, `contentType must be one of: ${CONTENT_TYPES.join(", ")}.`);
+      // Started from a blog post: the post is linked before any audio arrives, so the first proofreading uses it.
+      const contentId = body?.contentId;
+      if (contentId !== undefined && (typeof contentId !== "string" || !contentId || contentId.length > 200)) return error(400, "contentId must be a post id.");
+      if (contentId !== undefined && !deps.booked) return error(404, BOOKED_OFF);
       const id = deps.newId();
       const track: Track = {
         userId, trackId: id, filename, contentType, status: "UPLOADING",
         rawKey: `raw/${userId}/${id}/${safeName(filename)}`, createdAt: deps.now(),
       };
+      if (contentId !== undefined) {
+        const narrated = await narratedPost(deps, event, track, contentId);
+        if ("statusCode" in narrated) return narrated;
+        track.post = narrated;
+      }
       await deps.tracks.put(track);
       return json(201, { track: await view(deps, track), upload: await deps.storage.presignUpload(track.rawKey, contentType) });
     }
     case "GET /tracks": {
       const tracks = await deps.tracks.list(userId);
-      return json(200, { tracks: await Promise.all(tracks.map((track) => summarize(deps, track))) });
+      return json(200, { tracks: await Promise.all(tracks.map((track) => summarize(deps, track))), bookedEnabled: !!deps.booked });
     }
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);
@@ -623,17 +647,9 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!track) return error(404, "Track not found.");
       const contentId = parseBody(event)?.contentId;
       if (typeof contentId !== "string" || !contentId || contentId.length > 200) return error(400, "contentId is required.");
-      let post;
-      try {
-        post = await deps.booked.getPost(event.headers?.authorization ?? "", contentId);
-      } catch (cause) {
-        return bookedError(cause);
-      }
-      const script = markdownToScript(post.markdown);
-      if (!script) return error(422, "That post has no text to compare the recording with.");
-      // The script first, so a track that names a post always has its text.
-      await deps.storage.putJson(scriptKey(track), { contentId: post.contentId, script });
-      const updated = await deps.tracks.patch(track, { post: { contentId: post.contentId, title: post.title, url: post.url } });
+      const narrated = await narratedPost(deps, event, track, contentId);
+      if ("statusCode" in narrated) return narrated;
+      const updated = await deps.tracks.patch(track, { post: narrated });
       // Proofread again with the post as the guide. A run in progress may have started without it, so it is
       // replaced. With no transcript yet, the run that follows transcription reads the script by itself.
       const linked = await refreshTranscript(deps, updated);

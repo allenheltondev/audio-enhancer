@@ -47,6 +47,8 @@
     display: grid; place-items: center; width: 2.25rem; height: 2.25rem;
     border-radius: var(--radius); background: rgb(var(--primary-50)); color: rgb(var(--primary-700));
   }
+  .start-from-post { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.75rem; font-size: 0.875rem; color: rgb(var(--muted-foreground)); }
+  .start-from-post strong { color: rgb(var(--foreground)); }
   .track-name { display: flex; flex-direction: column; min-width: 0; }
   .track-sub, .track-length { color: rgb(var(--muted-foreground)); font-size: 0.8125rem; white-space: nowrap; }
   .track-length { font-variant-numeric: tabular-nums; text-align: right; }

@@ -162,7 +162,7 @@ export function createMockApi(): ApiClient {
   return {
     async listTracks() {
       await wait(250);
-      return [...tracks].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      const list = [...tracks].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .map((track) => {
           const duration = track.words?.at(-1)?.end;
           const removed = track.cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0);
@@ -175,18 +175,23 @@ export function createMockApi(): ApiClient {
             exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(track.cuts, track.inserts),
           };
         });
+      return { tracks: list, bookedEnabled: true };
     },
     async getTrack(trackId) {
       await wait(150);
       return view(find(trackId));
     },
-    async uploadTrack(file, onProgress) {
+    async uploadTrack(file, onProgress, contentId) {
       await wait(200);
+      const post = POSTS.find((p) => p.contentId === contentId);
+      if (contentId) refuses();
+      if (contentId && !post) throw new ApiError(404, "That post was not found in Booked.");
       const track: MockTrack = {
         trackId: `t-upload-${nextId++}`, filename: file.name, contentType: contentTypeOf(file) ?? file.type,
         status: "UPLOADING", createdAt: new Date().toISOString(), transcriptStatus: "NONE", cuts: [], inserts: [],
         proofreadStatus: "NONE", corrections: 0, transcriptRevision: 0,
       };
+      if (post) track.post = { contentId: post.contentId, title: post.title, url: post.url };
       tracks.push(track);
       // Pretend to upload at a rate that makes progress visible for small files too.
       const steps = 20;

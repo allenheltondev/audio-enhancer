@@ -72,7 +72,7 @@ export function PostLink({ api, track, setPost, proofread, proofreadPending }: P
       {error && <Alert variant="error">{error}</Alert>}
       {picking && (
         <PostPicker api={api} current={post?.contentId} onClose={() => setPicking(false)}
-          onPick={async (contentId) => { await setPost(contentId); setError(undefined); setChanged(undefined); setPicking(false); }} />
+          onPick={async ({ contentId }) => { await setPost(contentId); setError(undefined); setChanged(undefined); setPicking(false); }} />
       )}
     </Card>
   );
@@ -81,7 +81,9 @@ export function PostLink({ api, track, setPost, proofread, proofreadPending }: P
 const formatDay = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
 /** A modal list of the user's published posts, filtered by title as they type. */
-function PostPicker({ api, current, onClose, onPick }: { api: ApiClient; current?: string; onClose(): void; onPick(contentId: string): Promise<void> }) {
+export function PostPicker({ api, current, heading = "Link a blog post", onClose, onPick }: {
+  api: ApiClient; current?: string; heading?: string; onClose(): void; onPick(post: BlogPost): Promise<void> | void;
+}) {
   const [posts, setPosts] = useState<BlogPost[]>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
@@ -101,11 +103,11 @@ function PostPicker({ api, current, onClose, onPick }: { api: ApiClient; current
     return posts?.filter((p) => terms.every((t) => p.title.toLowerCase().includes(t)));
   }, [posts, query]);
 
-  const pick = async (contentId: string) => {
-    setLinking(contentId);
+  const pick = async (post: BlogPost) => {
+    setLinking(post.contentId);
     setLinkError(undefined);
     try {
-      await onPick(contentId);
+      await onPick(post);
     } catch (e) {
       setLinkError(message(e));
       setLinking(undefined);
@@ -113,9 +115,9 @@ function PostPicker({ api, current, onClose, onPick }: { api: ApiClient; current
   };
 
   return (
-    <Modal open onClose={onClose} aria-label="Link a blog post" className="post-picker">
+    <Modal open onClose={onClose} aria-label={heading} className="post-picker">
       <div className="post-picker-head">
-        <h2 className="card-title">Link a blog post</h2>
+        <h2 className="card-title">{heading}</h2>
         <Button variant="ghost" size="sm" aria-label="Close" onClick={onClose}><CloseIcon /></Button>
       </div>
       <div className="post-picker-body">
@@ -135,7 +137,7 @@ function PostPicker({ api, current, onClose, onPick }: { api: ApiClient; current
             {shown.map((post) => (
               <li key={post.contentId}>
                 <button type="button" className="post-option" disabled={!!linking} aria-current={post.contentId === current || undefined}
-                  onClick={() => void pick(post.contentId)}>
+                  onClick={() => void pick(post)}>
                   <span className="post-option-title">{post.title}</span>
                   <span className="post-option-meta">
                     {linking === post.contentId ? <Spinner /> : post.contentId === current ? "Linked" : post.publishDate ? formatDay(post.publishDate) : ""}

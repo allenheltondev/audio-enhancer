@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card, Container, EmptyState, ErrorState, Skeleton, Spinner, StatusBadge, cx, type StatusBadgeTone } from "@readysetcloud/ui";
-import { uploadProblem, type ApiClient, type TrackSummary } from "../api/types";
+import { uploadProblem, type ApiClient, type BlogPost, type TrackSummary } from "../api/types";
 import { trackHref } from "../router";
 import { formatTime } from "../transcript/timeline";
-import { AlertIcon, CheckIcon, UploadIcon, WaveIcon } from "./icons";
+import { AlertIcon, CheckIcon, LinkIcon, UploadIcon, WaveIcon } from "./icons";
+import { PostPicker } from "./PostLink";
 
 interface Upload {
   id: number;
@@ -15,6 +16,7 @@ interface Upload {
 
 /** The list as last loaded, so coming back from a recording shows it at once while it is fetched again. */
 let lastTracks: TrackSummary[] | undefined;
+let lastBooked = false;
 /** Called when the user signs out, so the next person on this tab never sees the previous list. */
 export function forgetTracks() { lastTracks = undefined; }
 
@@ -23,12 +25,16 @@ export function TrackList({ api }: { api: ApiClient }) {
   const [loadError, setLoadError] = useState<string>();
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [bookedEnabled, setBookedEnabled] = useState(lastBooked);
+  /** The post the next upload narrates, when the user started from one. */
+  const [post, setPost] = useState<BlogPost>();
+  const [picking, setPicking] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const nextId = useRef(1);
   const dragDepth = useRef(0);
 
   const refresh = useCallback(() => {
-    api.listTracks().then((list) => { lastTracks = list; setTracks(list); setLoadError(undefined); })
+    api.listTracks().then((list) => { lastTracks = list.tracks; lastBooked = list.bookedEnabled; setTracks(list.tracks); setBookedEnabled(list.bookedEnabled); setLoadError(undefined); })
       .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)));
   }, [api]);
   useEffect(refresh, [refresh]);
@@ -42,10 +48,11 @@ export function TrackList({ api }: { api: ApiClient }) {
       const problem = uploadProblem(file);
       setUploads((list) => [...list, { id, name: file.name, progress: 0, error: problem }]);
       if (problem) continue;
-      api.uploadTrack(file, (progress) => update(id, { progress }))
+      api.uploadTrack(file, (progress) => update(id, { progress }), post?.contentId)
         .then((track) => { update(id, { progress: 1, trackId: track.trackId }); refresh(); })
         .catch((error: unknown) => update(id, { error: error instanceof Error ? error.message : String(error) }));
     }
+    setPost(undefined); // one post, one upload
   }
 
   const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files");
@@ -71,11 +78,33 @@ export function TrackList({ api }: { api: ApiClient }) {
 
         <button type="button" className={cx("dropzone", dragging && "dropzone-active")} onClick={() => input.current?.click()}>
           <span className="dropzone-icon"><UploadIcon /></span>
-          <span className="font-semibold">{dragging ? "Drop to upload" : "Drop audio here, or choose a file"}</span>
+          <span className="font-semibold">{dragging ? "Drop to upload" : post ? `Drop the narration of “${post.title}”, or choose a file` : "Drop audio here, or choose a file"}</span>
           <span className="text-sm text-muted-foreground">WAV, MP3, M4A or FLAC, up to 1 GB</span>
         </button>
         <input ref={input} type="file" hidden multiple accept="audio/*,.wav,.mp3,.m4a,.flac"
           onChange={(e) => { if (e.target.files) start(e.target.files); e.target.value = ""; }} />
+
+        {bookedEnabled && (
+          <p className="start-from-post">
+            {post ? (
+              <>
+                <LinkIcon />
+                <span className="min-w-0">The next upload will be linked to <strong>{post.title}</strong>.</span>
+                <Button variant="ghost" size="sm" onClick={() => setPicking(true)}>Change</Button>
+                <Button variant="ghost" size="sm" onClick={() => setPost(undefined)}>Clear</Button>
+              </>
+            ) : (
+              <>
+                <span>Narrating a blog post?</span>
+                <Button variant="secondary" size="sm" onClick={() => setPicking(true)}><LinkIcon /> Start from a blog post</Button>
+              </>
+            )}
+          </p>
+        )}
+        {picking && (
+          <PostPicker api={api} current={post?.contentId} heading="Start from a blog post" onClose={() => setPicking(false)}
+            onPick={(picked) => { setPost(picked); setPicking(false); }} />
+        )}
 
         {uploads.length > 0 && (
           <ul className="mt-3 grid gap-2" aria-label="Uploads">

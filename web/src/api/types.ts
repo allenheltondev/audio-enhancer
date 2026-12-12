@@ -28,6 +28,7 @@ export interface Track extends TrackSummary {
   export?: TrackExport;
   /** Proofreading of the transcript, which starts by itself once the transcript is READY. */
   proofreadStatus: ProofreadStatus;
+  proofreadError?: string;
   /** Words the proofreading changed (and that are not reverted). */
   corrections: number;
   /** Changes whenever the transcript's words are rewritten (proofreading finished, reverts): fetch them again. */

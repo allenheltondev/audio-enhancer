@@ -53,11 +53,11 @@ const deps: ProofreadDeps = {
       try {
         await db.send(new UpdateCommand({ TableName: TABLE, Key: { userId: track.userId, trackId: track.trackId },
           UpdateExpression: done
-            ? "SET proofreadStatus = :status, proofreadCorrections = :corrections, transcriptRevision = if_not_exists(transcriptRevision, :zero) + :one"
-            : "SET proofreadStatus = :status",
+            ? "SET proofreadStatus = :status, proofreadCorrections = :corrections, transcriptRevision = if_not_exists(transcriptRevision, :zero) + :one REMOVE proofreadError"
+            : "SET proofreadStatus = :status, proofreadError = :error",
           ConditionExpression: "proofreadJob = :job AND proofreadStatus = :running",
           ExpressionAttributeValues: { ":status": outcome.status, ":job": jobId, ":running": "RUNNING",
-            ...(done ? { ":corrections": outcome.corrections, ":zero": 0, ":one": 1 } : {}) } }));
+            ...(done ? { ":corrections": outcome.corrections, ":zero": 0, ":one": 1 } : { ":error": outcome.error }) } }));
         return true;
       } catch (error) {
         if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false; // reverted or run again meanwhile

@@ -13,7 +13,7 @@ export interface ProofreadDeps {
      * Records the outcome only if the track's proofreading is still this job and RUNNING (a revert
      * or a newer run may have replaced it). DONE also bumps transcriptRevision. Returns whether it applied.
      */
-    finish(track: Track, jobId: string, outcome: { status: "DONE"; corrections: number } | { status: "FAILED" }): Promise<boolean>;
+    finish(track: Track, jobId: string, outcome: { status: "DONE"; corrections: number } | { status: "FAILED"; error: string }): Promise<boolean>;
   };
   storage: {
     getJson(key: string): Promise<unknown>;
@@ -37,6 +37,12 @@ async function readScript(deps: ProofreadDeps, track: Track): Promise<string | u
   return undefined;
 }
 
+/** Why a run failed, short enough to show on the track: the model service's own message says what to fix. */
+function reason(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/\s+/g, " ").trim().slice(0, 400) || "Unknown error";
+}
+
 /** Runs one job. Returns the status it recorded, or undefined if the job was not (or no longer) current. */
 export async function runProofread(deps: ProofreadDeps, job: ProofreadJob, options: ProofreadOptions = {}): Promise<"DONE" | "FAILED" | undefined> {
   const track = await deps.tracks.get(job.userId, job.trackId);
@@ -51,7 +57,7 @@ export async function runProofread(deps: ProofreadDeps, job: ProofreadJob, optio
       deleted: deletedFromCuts(raw, track.cuts ?? []), script: await readScript(deps, track) });
   } catch (error) {
     console.error(error);
-    return (await deps.tracks.finish(track, job.jobId, { status: "FAILED" })) ? "FAILED" : undefined;
+    return (await deps.tracks.finish(track, job.jobId, { status: "FAILED", error: reason(error) })) ? "FAILED" : undefined;
   }
 
   // The words go first, so whoever sees DONE can already read them. If the job turns out to have been

@@ -49,6 +49,8 @@ export interface Track {
   proofreadStartedAt?: string;
   /** Corrections in words.json (words with an `original`). */
   proofreadCorrections?: number;
+  /** Why the last proofreading run failed. */
+  proofreadError?: string;
   /** Bumped every time words.json is rewritten, so the web app knows to fetch it again. Missing means 0. */
   transcriptRevision?: number;
   /** The Booked blog post this recording narrates. Its spoken text is in script.json, which proofreading reads. */
@@ -283,7 +285,7 @@ async function refreshTranscript(deps: Deps, track: Track): Promise<Track> {
   return (await invokeProofreader(deps, ready)).track;
 }
 
-const proofreadRunning = (deps: Deps) => ({ proofreadStatus: "RUNNING" as const, proofreadJob: deps.newId(), proofreadStartedAt: deps.now() });
+const proofreadRunning = (deps: Deps) => ({ proofreadStatus: "RUNNING" as const, proofreadJob: deps.newId(), proofreadStartedAt: deps.now() , proofreadError: undefined });
 
 /** Starts the worker for a track already marked RUNNING. If it cannot be invoked, proofreading is FAILED, never stuck. */
 async function invokeProofreader(deps: Deps, track: Track): Promise<{ track: Track; error?: unknown }> {
@@ -292,14 +294,14 @@ async function invokeProofreader(deps: Deps, track: Track): Promise<{ track: Tra
     return { track };
   } catch (error) {
     console.error(error);
-    return { track: await deps.tracks.patch(track, { proofreadStatus: "FAILED" }), error };
+    return { track: await deps.tracks.patch(track, { proofreadStatus: "FAILED", proofreadError: "The proofreading worker could not be started." }), error };
   }
 }
 
 /** The worker marks its job DONE or FAILED; one RUNNING for too long has crashed or timed out. */
 async function refreshProofread(deps: Deps, track: Track): Promise<Track> {
   if (track.proofreadStatus !== "RUNNING" || Date.parse(deps.now()) - Date.parse(track.proofreadStartedAt ?? "") <= PROOFREAD_STALE_MS) return track;
-  return deps.tracks.patch(track, { proofreadStatus: "FAILED" });
+  return deps.tracks.patch(track, { proofreadStatus: "FAILED", proofreadError: "The proofreading worker stopped without finishing." });
 }
 
 const wordsOf = (value: unknown) => (value as Partial<Transcript> | undefined)?.words ?? [];

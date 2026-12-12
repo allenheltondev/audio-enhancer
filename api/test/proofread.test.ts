@@ -247,7 +247,8 @@ function workerWorld(track: Partial<Track> = {}) {
         const current = tracks.get(`${t.userId}/${t.trackId}`)!;
         if (current.proofreadJob !== jobId || current.proofreadStatus !== "RUNNING") return false;
         tracks.set(`${t.userId}/${t.trackId}`, { ...current, proofreadStatus: outcome.status,
-          ...(outcome.status === "DONE" ? { proofreadCorrections: outcome.corrections, transcriptRevision: (current.transcriptRevision ?? 0) + 1 } : {}) });
+          ...(outcome.status === "DONE" ? { proofreadCorrections: outcome.corrections, transcriptRevision: (current.transcriptRevision ?? 0) + 1 }
+            : { proofreadError: outcome.error }) });
         return true;
       },
     },
@@ -292,6 +293,7 @@ test("worker: a model failure records FAILED and leaves words.json alone", async
   deps.model = { async generate() { throw new Error("AccessDenied"); } };
   assert.equal(await runProofread(deps, job, quiet), "FAILED");
   assert.equal(tracks.get("alice/t1")?.proofreadStatus, "FAILED");
+  assert.match(tracks.get("alice/t1")?.proofreadError ?? "", /failed: \S/, "the reason is kept for the track page");
   assert.deepEqual(json.get("transcripts/alice/t1/words.json"), { words: raw });
 });
 

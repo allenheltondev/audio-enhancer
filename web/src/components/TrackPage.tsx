@@ -212,7 +212,7 @@ function Proofreading({ track, pending, error, run }: CardProps) {
         </>
       ) : status === "FAILED" ? (
         <>
-          <Alert variant="error">Proofreading failed.</Alert>
+          <Alert variant="error">Proofreading failed{track.proofreadError ? `: ${track.proofreadError}` : "."}</Alert>
           <div className="proofread-actions">{action("Try again", "proofread")}</div>
         </>
       ) : (

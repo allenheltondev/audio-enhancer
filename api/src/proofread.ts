@@ -399,9 +399,10 @@ export async function proofread(input: readonly Word[], model: Model, options: P
       schema: GLOSSARY_SCHEMA, maxTokens: 16_000,
     })))), concurrency);
     const good = glossaries.filter((g): g is Glossary => !(g instanceof Error));
-    glossaries.forEach((g) => { if (g instanceof Error) log?.("A glossary part failed", g.message); });
+    const failed = glossaries.filter((g): g is Error => g instanceof Error);
+    failed.forEach((g) => log?.("A glossary part failed", g.message));
     if (good.length) context = glossaryContext(mergeGlossaries(good));
-    else if (!index) throw new ProofreadError("The glossary pass failed.");
+    else if (!index) throw new ProofreadError(`The glossary pass failed: ${failed[0]?.message ?? "no answer"}`);
   }
 
   // Pass 2: corrections, chunk by chunk. Indices in a chunk's answer are relative to the chunk.
@@ -416,8 +417,9 @@ export async function proofread(input: readonly Word[], model: Model, options: P
 
   const corrections: Correction[] = [];
   let failedChunks = 0;
+  let firstFailure = "";
   answers.forEach((answer, n) => {
-    if (answer instanceof Error) { failedChunks++; log?.("A chunk failed and is left as it was", answer.message); return; }
+    if (answer instanceof Error) { failedChunks++; firstFailure ||= answer.message; log?.("A chunk failed and is left as it was", answer.message); return; }
     const { start, end } = chunks[n]!;
     for (const item of answer) {
       const { first, last, text } = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
@@ -429,7 +431,7 @@ export async function proofread(input: readonly Word[], model: Model, options: P
       corrections.push({ first: start + first, last: start + last, text: text as string });
     }
   });
-  if (failedChunks === chunks.length) throw new ProofreadError("Every chunk failed.");
+  if (failedChunks === chunks.length) throw new ProofreadError(`Every chunk failed: ${firstFailure}`);
 
   const result = applyCorrections(words, corrections, deleted, log);
   return { words: result.words, corrections: result.applied, chunks: chunks.length, failedChunks, scriptChunks };

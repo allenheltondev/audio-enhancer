@@ -73,6 +73,8 @@ export function markdownToScript(markdown: string): string {
 
 const TOKEN = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
 const normalize = (token: string) => token.toLowerCase().replace(/['’]/g, "");
+/** The normalized tokens of a text: lowercase letters and digits, apostrophes dropped. */
+export const tokenize = (text: string): string[] => [...text.matchAll(TOKEN)].map((m) => normalize(m[0]));
 const NGRAM = 3;
 /** An n-gram seen more often than this in the script says too little about where the speaker is. */
 const MAX_OCCURRENCES = 2;

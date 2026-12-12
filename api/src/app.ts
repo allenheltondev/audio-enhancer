@@ -2,13 +2,14 @@
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
 import { BookedError, type Booked } from "./booked.js";
-import { cutsDigest, type Cut } from "./edits.js";
+import { editsDigest, type Cut, type Insert } from "./edits.js";
+import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownToScript } from "./script.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
-export type { Cut, ExportFormat };
+export type { Cut, ExportFormat, Insert };
 
 /** UPLOADING until the file is in S3; UPLOADED only when enhancement has not been started for it. */
 export type TrackStatus = "UPLOADING" | "UPLOADED" | "ENHANCING" | "ENHANCED" | "FAILED";
@@ -40,6 +41,8 @@ export interface Track {
   transcriptJob?: string;
   /** Ranges of the original audio (seconds) the user removed by editing the transcript. Missing means none. */
   cuts?: Cut[];
+  /** Silences (seconds, at a point of the original audio) the user added by editing the transcript. Missing means none. */
+  inserts?: Insert[];
   /** The latest export of the edited audio. */
   export?: TrackExport;
   /** Missing means NONE. DONE means words.json holds the proofread words; NONE means it holds Transcribe's. */
@@ -71,7 +74,7 @@ export interface TrackExport {
   audioKey: string;
   /** Set by the worker when the track had a transcript to make captions from. */
   captionsKey?: string;
-  /** cutsDigest of the cut list rendered (set again by the worker to the one it actually read). */
+  /** editsDigest of the cuts and inserts rendered (set again by the worker to the ones it actually read). */
   cutsDigest: string;
 }
 
@@ -92,6 +95,10 @@ export const MAX_REVERTS = 5000;
 
 /** Plenty for hours of audio cut word by word, while keeping the track item well under DynamoDB's 400 KB. */
 export const MAX_CUTS = 5000;
+/** Added pauses: at most this many, each this long (seconds). The web app uses the same bounds. */
+export const MAX_INSERTS = 1000;
+export const INSERT_MIN = 0.1;
+export const INSERT_MAX = 5;
 
 export interface Deps {
   tracks: {
@@ -200,6 +207,29 @@ export function parseCuts(value: unknown): Cut[] | string {
   return cuts;
 }
 
+/**
+ * The insert list from a request body, or why it is invalid: sorted by `at`, one per point, each
+ * INSERT_MIN to INSERT_MAX seconds long. Missing means none (bodies from before inserts existed).
+ */
+export function parseInserts(value: unknown): Insert[] | string {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return "inserts must be an array.";
+  if (value.length > MAX_INSERTS) return `inserts can have at most ${MAX_INSERTS} items.`;
+  const inserts: Insert[] = [];
+  for (const [i, item] of value.entries()) {
+    const { at, duration } = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+    if (typeof at !== "number" || typeof duration !== "number" || !Number.isFinite(at) || !Number.isFinite(duration)) {
+      return `inserts[${i}] needs numeric at and duration (seconds).`;
+    }
+    if (at < 0) return `inserts[${i}] must have at >= 0.`;
+    if (duration < INSERT_MIN || duration > INSERT_MAX) return `inserts[${i}] must have a duration from ${INSERT_MIN} to ${INSERT_MAX} seconds.`;
+    const previous = inserts[inserts.length - 1];
+    if (previous && at <= previous.at) return `inserts[${i}] must come after the insert before it (sorted, one per point).`;
+    inserts.push({ at, duration });
+  }
+  return inserts;
+}
+
 /** Keep the user's file name readable in the S3 key without letting it shape the path. */
 function safeName(filename: string): string {
   return filename.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(-100) || "audio";
@@ -304,6 +334,17 @@ async function refreshProofread(deps: Deps, track: Track): Promise<Track> {
   return deps.tracks.patch(track, { proofreadStatus: "FAILED", proofreadError: "The proofreading worker stopped without finishing." });
 }
 
+/** The stored script of the linked post, or undefined when there is none (a missing object reads as none). */
+async function readScript(deps: Deps, track: Track): Promise<{ contentId: string; script: string } | undefined> {
+  try {
+    const value = (await deps.storage.getJson(scriptKey(track))) as { contentId?: unknown; script?: unknown } | undefined;
+    return typeof value?.contentId === "string" && typeof value.script === "string" ? { contentId: value.contentId, script: value.script } : undefined;
+  } catch (cause) {
+    console.error("Could not read the script", cause);
+    return undefined;
+  }
+}
+
 const wordsOf = (value: unknown) => (value as Partial<Transcript> | undefined)?.words ?? [];
 
 /** Word indices from a request body, or why they are invalid. */
@@ -344,6 +385,7 @@ async function view(deps: Deps, track: Track) {
     export: track.export ? await exportView(deps, track) : undefined,
     transcriptStatus: track.transcriptStatus ?? "NONE",
     cuts: track.cuts ?? [],
+    inserts: track.inserts ?? [],
     proofreadStatus: track.proofreadStatus ?? "NONE",
     corrections: proofreadCorrections ?? 0,
     transcriptRevision: track.transcriptRevision ?? 0,
@@ -432,7 +474,9 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!body) return error(400, "The body must be a JSON object with a cuts array.");
       const cuts = parseCuts(body.cuts);
       if (typeof cuts === "string") return error(400, cuts);
-      const updated = await deps.tracks.patch(track, { cuts });
+      const inserts = parseInserts(body.inserts);
+      if (typeof inserts === "string") return error(400, inserts);
+      const updated = await deps.tracks.patch(track, { cuts, inserts });
       return json(200, { track: await view(deps, updated) });
     }
     case "POST /tracks/{trackId}/export": {
@@ -452,7 +496,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const exportId = deps.newId();
       const started: TrackExport = {
         exportId, status: "RUNNING", format, source, startedAt: deps.now(),
-        audioKey: `exports/${userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: cutsDigest(track.cuts ?? []),
+        audioKey: `exports/${userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: editsDigest(track.cuts ?? [], track.inserts ?? []),
       };
       const updated = await deps.tracks.patch(track, { export: started });
       try {
@@ -503,6 +547,19 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       await deps.storage.putJson(key, { words: result.words });
       const updated = await deps.tracks.patch(track, { proofreadCorrections: countCorrections(result.words), ...nextRevision(track) });
       return json(200, { track: await view(deps, updated) });
+    }
+    case "GET /tracks/{trackId}/offscript": {
+      const track = await deps.tracks.get(userId, trackId);
+      if (!track) return error(404, "Track not found.");
+      if (track.transcriptStatus !== "READY") return error(409, "The track has no transcript yet.");
+      if (!track.post) return error(409, "No blog post is linked to this recording.");
+      const stored = await readScript(deps, track);
+      if (stored?.contentId !== track.post.contentId) return error(409, "The linked post's text is not stored. Link the post again.");
+      const words = wordsOf(await deps.storage.getJson(transcriptKey(track, "words.json")));
+      return json(200, { offScript: {
+        transcriptRevision: track.transcriptRevision ?? 0, contentId: stored.contentId, wordCount: words.length,
+        words: findOffScript(words, stored.script),
+      } });
     }
     case "GET /posts": {
       if (!deps.booked) return error(404, BOOKED_OFF);

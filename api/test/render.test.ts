@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { Track, TrackExport } from "../src/app.js";
-import { toEditedTime, cutsDigest, type Cut } from "../src/edits.js";
+import { toEditedTime, cutsDigest, editsDigest, type Cut, type Insert } from "../src/edits.js";
 import { runExport, type WorkerDeps } from "../src/exporter.js";
-import { Cutter, renderFile } from "../src/render.js";
+import { Cutter, Inserter, ffmpegArgs, placeInserts, renderFile } from "../src/render.js";
 
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
 const dir = mkdtempSync(join(tmpdir(), "render-test-"));
@@ -26,7 +26,7 @@ function maxStep(samples: Float32Array, channels: number): number {
 // ---- Cutter on arrays ----
 
 const ramp = (frames: number, channels = 1) => Float32Array.from({ length: frames * channels }, (_, i) => Math.floor(i / channels) + (i % channels) / 10);
-function cutAll(cutter: Cutter, input: Float32Array, chunk: number, channels = 1): Float32Array {
+function cutAll(cutter: Pick<Cutter, "push" | "end">, input: Float32Array, chunk: number, channels = 1): Float32Array {
   const parts: Float32Array[] = [];
   for (let i = 0; i < input.length; i += chunk * channels) parts.push(cutter.push(input.subarray(i, i + chunk * channels)));
   parts.push(cutter.end());
@@ -92,6 +92,42 @@ test("cutter: an equal-power crossfade at a join sums the two sides with cos/sin
 });
 
 // ---- Real ffmpeg ----
+
+// ---- Inserter on arrays ----
+
+test("inserts: placed on the cut output in frames; one strictly inside a cut is dropped, one at either edge kept", () => {
+  const cuts = [{ start: 1, end: 2 }, { start: 3, end: 3.5 }];
+  const inserts: Insert[] = [{ at: 0.5, duration: 0.2 }, { at: 1, duration: 0.1 }, { at: 1.5, duration: 1 }, { at: 2, duration: 0.3 }, { at: 4, duration: 0.25 }];
+  assert.deepEqual(placeInserts(cuts, inserts, 10), [{ at: 5, frames: 2 }, { at: 10, frames: 1 }, { at: 10, frames: 3 }, { at: 25, frames: 3 }]);
+  assert.deepEqual(placeInserts([], [{ at: 0, duration: 1 }], 100), [{ at: 0, frames: 100 }]);
+});
+
+test("inserter: silence of exactly the requested length at the place, in any chunk size, faded either side", () => {
+  const input = ramp(20).map((x) => x + 1); // 1..20, never zero
+  for (const chunk of [1, 3, 7, 20]) {
+    const inserter = new Inserter([{ at: 5, frames: 3 }, { at: 12, frames: 2 }, { at: 20, frames: 4 }], 1, 0);
+    const out = cutAll(inserter, input, chunk);
+    assert.equal(out.length, 20 + 9, `chunk ${chunk}`);
+    assert.deepEqual([...out], [1, 2, 3, 4, 5, 0, 0, 0, 6, 7, 8, 9, 10, 11, 12, 0, 0, 13, 14, 15, 16, 17, 18, 19, 20, 0, 0, 0, 0]);
+  }
+  // With fades the length is the same, the frames next to the silence are quieter and the rest untouched.
+  const faded = cutAll(new Inserter([{ at: 10, frames: 5 }], 2, 4), ramp(20, 2).map((x) => x + 1), 6, 2);
+  assert.equal(faded.length, (20 + 5) * 2);
+  assert.ok(Math.abs(faded[9 * 2]!) < 10 * 0.25, "the last frame before the silence is faded down");
+  assert.deepEqual([...faded.subarray(20, 30)], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.ok(faded[15 * 2]! < 11, "the first frame after it fades in");
+  assert.equal(faded[0], 1);
+  assert.equal(faded[24 * 2], 20);
+});
+
+test("render: ffmpeg decodes to raw float PCM on a pipe and encodes from one", () => {
+  assert.deepEqual(ffmpegArgs("in.flac", "out.mp3", "mp3", 44100, 1), {
+    decode: ["-v", "error", "-nostdin", "-i", "in.flac", "-map", "0:a:0", "-vn", "-f", "f32le", "-ar", "44100", "-ac", "1", "pipe:1"],
+    encode: ["-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", "44100", "-ac", "1", "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", "128k", "out.mp3"],
+  });
+  assert.deepEqual(ffmpegArgs("in", "out.wav", "wav", 96000, 2).encode.slice(-3), ["-c:a", "pcm_s24le", "out.wav"]);
+  assert.deepEqual(ffmpegArgs("in", "out.mp3", "mp3", 96000, 2).encode.slice(-7), ["-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "out.mp3"]);
+});
 
 const ffmpegTest = (name: string, fn: () => Promise<void> | void) => test(name, { skip: !hasFfmpeg && "ffmpeg is not installed" }, fn);
 
@@ -209,6 +245,34 @@ ffmpegTest("render: mp3, mono and stereo, has the edited length", async () => {
   }
 });
 
+ffmpegTest("render: one shortened pause and one added pause give the expected length, with real silence in the right place", async () => {
+  const rate = 44100;
+  const input = join(dir, "pauses-in.wav");
+  writeTones(input, [300, 500, 700, 400], rate, 1);
+  // A "pause" from 1.2 to 2.6 s kept at 0.4 s: the cut is the middle of it. Then 1.5 s of silence added at 3.0 s.
+  const cuts = [{ start: 1.4, end: 2.4 }];
+  const inserts = [{ at: 3, duration: 1.5 }];
+  const output = join(dir, "pauses-out.wav");
+  await renderFile(input, output, cuts, "wav", { inserts });
+  const samples = decode(output, 1);
+  const seconds = samples.length / rate;
+  assert.ok(Math.abs(seconds - (4 - 1 + 1.5)) <= 2 / rate, `duration ${seconds}s, expected 4.5s`);
+  // The silence: original 3.0 s is edited 2.0 s, and it runs to 3.5 s.
+  let peak = 0;
+  for (let i = Math.round(2.0 * rate); i < Math.round(3.5 * rate); i++) peak = Math.max(peak, Math.abs(samples[i]!));
+  assert.equal(peak, 0, "digital silence");
+  // The tones either side are where the edited timeline says: 700 Hz before the silence, 400 Hz after it.
+  assert.ok(Math.abs(frequency(samples, rate, 1, 0, 1.75) - 700) < 50);
+  assert.ok(Math.abs(frequency(samples, rate, 1, 0, 3.7) - 400) < 50);
+  assert.ok(Math.abs(frequency(samples, rate, 1, 0, 0.3) - 300) < 30);
+  assert.ok(maxStep(samples, 1) < CLICK, "faded in and out of the silence, no clicks");
+
+  // An insert inside the cut does nothing.
+  const inside = join(dir, "pauses-inside.wav");
+  await renderFile(input, inside, cuts, "wav", { inserts: [{ at: 2, duration: 1 }] });
+  assert.ok(Math.abs(decode(inside, 1).length / rate - 3) <= 2 / rate);
+});
+
 ffmpegTest("render: a broken input fails with ffmpeg's message", async () => {
   const input = join(dir, "broken.wav");
   writeFileSync(input, "not audio");
@@ -260,6 +324,28 @@ ffmpegTest("worker: renders the edited audio and captions, and records READY", a
   assert.ok(Math.abs(seconds - 2) < 0.03, `${seconds}s`);
   assert.equal(readFileSync(path("exports/u/t/e1.srt"), "utf8"),
     "1\n00:00:00,200 --> 00:00:00,900\nKeep this.\n\n2\n00:00:01,100 --> 00:00:01,800\nBack\n");
+});
+
+ffmpegTest("worker: renders added pauses, shifts the captions after them and records the edits' digest", async () => {
+  const audio = join(dir, "worker-insert.flac");
+  writeTones(audio, [300, 500, 700], 44100, 1, "flac");
+  const words = join(dir, "words-insert.json");
+  writeFileSync(words, JSON.stringify({ words: [
+    { text: "First.", start: 0.2, end: 0.6 }, { text: "Second.", start: 1.4, end: 1.9 }, { text: "Third.", start: 2.2, end: 2.6 },
+  ] }));
+  const cuts = [{ start: 0.85, end: 1.15 }]; // the pause between First and Second, 0.8 s kept at 0.5 s
+  const inserts = [{ at: 2.2, duration: 1 }]; // a second of silence before Third
+  const exp: TrackExport = { exportId: "e4", status: "RUNNING", format: "wav", source: "raw", startedAt: "", audioKey: "exports/u/t/e4.wav", cutsDigest: "" };
+  const track: Track = { userId: "u", trackId: "t", filename: "a.wav", contentType: "audio/wav", status: "UPLOADED", rawKey: "raw/u/t/a.flac",
+    createdAt: "", cuts, inserts, export: exp, transcriptStatus: "READY" };
+  const { deps, finished, path } = workerWorld(track, { "raw/u/t/a.flac": audio, "transcripts/u/t/words.json": words });
+  assert.equal(await runExport(deps, { userId: "u", trackId: "t", exportId: "e4" }, dir), "READY");
+  assert.equal(finished[0]?.cutsDigest, editsDigest(cuts, inserts));
+  assert.notEqual(finished[0]?.cutsDigest, cutsDigest(cuts));
+  const seconds = decode(path("exports/u/t/e4.wav"), 1).length / 44100;
+  assert.ok(Math.abs(seconds - (3 - 0.3 + 1)) < 0.001, `${seconds}s`);
+  assert.equal(readFileSync(path("exports/u/t/e4.srt"), "utf8"),
+    "1\n00:00:00,200 --> 00:00:00,900\nFirst.\n\n2\n00:00:01,100 --> 00:00:01,800\nSecond.\n\n3\n00:00:02,900 --> 00:00:03,600\nThird.\n");
 });
 
 ffmpegTest("worker: no ready transcript means no captions; a missing source means FAILED; an old job does nothing", async () => {

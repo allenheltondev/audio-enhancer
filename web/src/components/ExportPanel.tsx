@@ -1,17 +1,18 @@
 // Export: render the saved edits to an MP3 or WAV (plus captions when there is a transcript) and download it.
 import { useState } from "react";
 import { Alert, Button, Card, SegmentedControl, Spinner } from "@readysetcloud/ui";
-import type { Cut, ExportFormat, ExportSource, Track } from "../api/types";
+import type { Cut, ExportFormat, ExportSource, Insert, Track } from "../api/types";
 import type { ExportOptions } from "../api/useTrack";
-import { cutsDigest } from "../transcript/cuts";
+import { editsDigest } from "../transcript/cuts";
 import type { SaveState } from "../transcript/useEdits";
 import { CheckIcon, DownloadIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 interface Props {
   track: Track;
-  /** The cut list as edited now, to tell whether the latest export still matches it. */
+  /** The edits as they are now, to tell whether the latest export still matches them. */
   cuts: readonly Cut[];
+  inserts: readonly Insert[];
   saveState: SaveState;
   pending: boolean;
   error?: string;
@@ -20,14 +21,14 @@ interface Props {
 
 const SOURCE_NAMES: Record<ExportSource, string> = { enhanced: "enhanced", raw: "original" };
 
-export function ExportPanel({ track, cuts, saveState, pending, error, start }: Props) {
+export function ExportPanel({ track, cuts, inserts, saveState, pending, error, start }: Props) {
   const latest = track.export;
   const enhanced = track.status === "ENHANCED";
   const [format, setFormat] = useState<ExportFormat>(latest?.format ?? "mp3");
   const [chosenSource, setSource] = useState<ExportSource>();
   const source = chosenSource ?? (enhanced ? "enhanced" : "raw");
   const running = latest?.status === "RUNNING";
-  const outdated = !!latest && latest.cutsDigest !== cutsDigest(cuts);
+  const outdated = !!latest && latest.cutsDigest !== editsDigest(cuts, inserts);
   // The export renders the edits saved on the server, so wait for the latest ones to land.
   const unsaved = saveState === "saving" || saveState === "failed";
   const base = track.filename.replace(/\.[^.]*$/, "");

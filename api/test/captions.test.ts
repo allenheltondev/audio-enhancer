@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildSrt, cuesFor, srtTime, wrap } from "../src/captions.js";
-import { cutsDigest, deletedFromCuts, toEditedTime } from "../src/edits.js";
+import { activeInserts, cutsDigest, deletedFromCuts, editsDigest, toEditedTime } from "../src/edits.js";
 import type { Word } from "../src/transcript.js";
 
 const w = (text: string, start: number, end: number, speaker = "spk_0"): Word => ({ text, start, end, confidence: 1, speaker });
@@ -18,6 +18,32 @@ test("edits: the copies of the web app's cut rules behave the same", () => {
   assert.equal(cutsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }]), "d397fd06");
   assert.equal(cutsDigest([]), cutsDigest([]));
   assert.notEqual(cutsDigest([{ start: 1, end: 2 }]), cutsDigest([{ start: 1, end: 2.001 }]));
+});
+
+test("edits: inserts in the copies of the web app's rules: time shift, dropped inside a cut, digest", () => {
+  const cuts = [{ start: 1, end: 2 }];
+  const inserts = [{ at: 0.5, duration: 1 }, { at: 1.5, duration: 9 }, { at: 2, duration: 0.25 }];
+  assert.deepEqual(activeInserts(cuts, inserts), [{ at: 0.5, duration: 1 }, { at: 2, duration: 0.25 }], "inside a cut: dropped; at its edge: kept");
+  assert.equal(toEditedTime(cuts, 0.4, inserts), 0.4);
+  assert.equal(toEditedTime(cuts, 0.5, inserts), 1.5, "a word starting where silence was added starts after it");
+  assert.equal(toEditedTime(cuts, 3, inserts), 3.25);
+  // The same literals are asserted in web/src/transcript/pauses.test.ts.
+  assert.equal(editsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }], []), "d397fd06", "no inserts: the cut digest");
+  assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), cutsDigest(cuts));
+  assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), editsDigest(cuts, [{ at: 3, duration: 0.6 }]));
+});
+
+test("srt: added pauses shift the captions after them; one inside deleted words does not", () => {
+  const words = [w("One.", 0.5, 0.9), w("Two.", 1.4, 1.9), w("Three.", 2.4, 2.9)];
+  assert.equal(buildSrt(words, [], [{ at: 1.4, duration: 2 }]), [
+    "1", "00:00:00,500 --> 00:00:01,200", "One.", "",
+    "2", "00:00:03,400 --> 00:00:04,100", "Two.", "",
+    "3", "00:00:04,400 --> 00:00:05,100", "Three.", "",
+  ].join("\n"));
+  // "Two." deleted (cut 1.4 -> 2.4): silence added before Two is at the cut's start edge and still plays.
+  const cuts = [{ start: 1.4, end: 2.4 }];
+  assert.equal(cuesFor(words, cuts, [{ at: 1.4, duration: 2 }])[1]!.start, 3.4);
+  assert.equal(cuesFor(words, cuts, [{ at: 1.9, duration: 2 }])[1]!.start, 1.4, "strictly inside the cut: dropped");
 });
 
 test("srt: timestamps", () => {

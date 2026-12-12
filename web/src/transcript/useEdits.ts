@@ -1,66 +1,104 @@
-// Transcript edit state: which words are deleted, undo/redo, and autosaving the cut list.
+// Transcript edit state: deleted words, shortened and added pauses, undo/redo, and autosaving.
 //
-// The deleted-word set is the editing view; the cut list derived from it (cutsFromDeleted) is what
-// is saved and what playback skips. Loading goes the other way, with deletedFromCuts.
+// The EditState (deleted words, pause lengths, added pauses) is the editing view; the cuts and
+// inserts derived from it (editsFromState) are what is saved and what playback follows. Loading goes
+// the other way, with stateFromEdits.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ApiClient, Cut, Word } from "../api/types";
-import { cutsFromDeleted, deletedFromCuts, remapDeleted } from "./cuts";
+import type { ApiClient, Cut, Insert, Word } from "../api/types";
+import { EMPTY_STATE, editsFromState, normalizeState, remapState, sameState, stateFromEdits, type EditState } from "./cuts";
 
 const SAVE_DELAY_MS = 1000;
 const NO_CUTS: readonly Cut[] = [];
+const NO_INSERTS: readonly Insert[] = [];
 
 export type SaveState = "idle" | "saving" | "saved" | "failed";
 
 export interface History {
   /** The transcript these indices refer to. */
   words: readonly Word[];
-  past: ReadonlySet<number>[];
-  present: ReadonlySet<number>;
-  future: ReadonlySet<number>[];
+  past: EditState[];
+  present: EditState;
+  future: EditState[];
 }
 
 /** The same history on a new version of the transcript: every state is carried over by time. */
 export function remapHistory(history: History, words: readonly Word[]): History {
-  const map = (deleted: ReadonlySet<number>) => remapDeleted(history.words, words, deleted);
+  const map = (state: EditState) => remapState(history.words, words, state);
   return { words, past: history.past.map(map), present: map(history.present), future: history.future.map(map) };
 }
 
+/** A change to the editing state: given the current one, the next (normalized and compared by the hook). */
+export type Change = (state: EditState) => EditState;
+
+/** Pure history step, for the hook and for tests: applies a change as one undoable step, or returns undefined if nothing changed. */
+export function applyChange(history: History, change: Change): History | undefined {
+  const next = normalizeState(history.words, change(history.present));
+  if (sameState(next, history.present)) return undefined;
+  return { ...history, past: [...history.past, history.present], present: next, future: [] };
+}
+
 /**
- * `savedCuts` is read once, when the first `words` arrive; after that local edits win over what the
- * server reports on polls. When the words are replaced (proofreading finished, a correction was
- * reverted) the edits and the undo history are carried over to the new words rather than reloaded,
- * since they may hold edits not saved yet. Until a transcript is loaded the saved cuts are passed
- * through for playback.
+ * `savedCuts` and `savedInserts` are read once, when the first `words` arrive; after that local edits
+ * win over what the server reports on polls. When the words are replaced (proofreading finished, a
+ * correction was reverted) the edits and the undo history are carried over to the new words rather
+ * than reloaded, since they may hold edits not saved yet. Until a transcript is loaded the saved
+ * edits are passed through for playback.
  */
-export function useEdits(api: ApiClient, trackId: string, words: readonly Word[] | undefined, savedCuts: readonly Cut[] | undefined) {
+export function useEdits(api: ApiClient, trackId: string, words: readonly Word[] | undefined,
+  savedCuts: readonly Cut[] | undefined, savedInserts: readonly Insert[] | undefined) {
   const [history, setHistory] = useState<History>();
   if (words && savedCuts && history?.words !== words) {
     // Derived state, set during render so the first paint already shows the loaded edits.
-    setHistory(history ? remapHistory(history, words) : { words, past: [], present: deletedFromCuts(words, savedCuts), future: [] });
+    setHistory(history ? remapHistory(history, words)
+      : { words, past: [], present: stateFromEdits(words, { cuts: savedCuts, inserts: savedInserts ?? [] }), future: [] });
   }
   const current = history?.words === words ? history : undefined;
-  const deleted = current?.present ?? EMPTY;
-  const cuts = useMemo(() => (current ? cutsFromDeleted(current.words, current.present) : savedCuts ?? NO_CUTS),
-    [current, savedCuts]);
+  const state = current?.present ?? EMPTY_STATE;
+  const edits = useMemo(() => (current ? editsFromState(current.words, current.present)
+    : { cuts: savedCuts ?? NO_CUTS, inserts: savedInserts ?? NO_INSERTS }), [current, savedCuts, savedInserts]);
 
-  // Each change made by the user bumps `edits`, which (re)starts the save timer.
-  const [edits, setEdits] = useState(0);
-  const commit = useCallback((next: History) => { setHistory(next); setEdits((n) => n + 1); }, []);
+  // Each change made by the user bumps `changes`, which (re)starts the save timer.
+  const [changes, setChanges] = useState(0);
+  const commit = useCallback((next: History) => { setHistory(next); setChanges((n) => n + 1); }, []);
 
-  const change = useCallback((indices: readonly number[], remove: boolean) => {
+  /** Applies a change as one undo step. Returns whether anything changed. */
+  const change = useCallback((fn: Change) => {
     if (!current) return false;
-    const next = new Set(current.present);
-    for (const i of indices) {
-      if (remove) next.add(i);
-      else next.delete(i);
-    }
-    if (next.size === current.present.size && [...next].every((i) => current.present.has(i))) return false;
-    commit({ ...current, past: [...current.past, current.present], present: next, future: [] });
+    const next = applyChange(current, fn);
+    if (!next) return false;
+    commit(next);
     return true;
   }, [current, commit]);
 
-  const remove = useCallback((indices: readonly number[]) => change(indices, true), [change]);
-  const restore = useCallback((indices: readonly number[]) => change(indices, false), [change]);
+  const setDeleted = useCallback((indices: readonly number[], deleted: boolean) => change((s) => {
+    const next = new Set(s.deleted);
+    for (const i of indices) {
+      if (deleted) next.add(i);
+      else next.delete(i);
+    }
+    return { ...s, deleted: next };
+  }), [change]);
+  const remove = useCallback((indices: readonly number[]) => setDeleted(indices, true), [setDeleted]);
+  const restore = useCallback((indices: readonly number[]) => setDeleted(indices, false), [setDeleted]);
+
+  /** Sets how much of the pauses after these words is kept, or with undefined restores them. One undo step. */
+  const setPauses = useCallback((after: readonly number[], keep: number | undefined) => change((s) => {
+    const pauses = new Map(s.pauses);
+    for (const i of after) {
+      if (keep === undefined) pauses.delete(i);
+      else pauses.set(i, keep);
+    }
+    return { ...s, pauses };
+  }), [change]);
+
+  /** Adds or changes the silence before word `before`, or with undefined removes it. */
+  const setInsert = useCallback((before: number, duration: number | undefined) => change((s) => {
+    const inserts = new Map(s.inserts);
+    if (duration === undefined) inserts.delete(before);
+    else inserts.set(before, duration);
+    return { ...s, inserts };
+  }), [change]);
+
   const undo = useCallback(() => {
     if (!current?.past.length) return;
     commit({ ...current, past: current.past.slice(0, -1), present: current.past[current.past.length - 1]!, future: [current.present, ...current.future] });
@@ -72,8 +110,8 @@ export function useEdits(api: ApiClient, trackId: string, words: readonly Word[]
 
   // Autosave, debounced. Saves run one at a time, in order, so the last edit is the one that sticks.
   const [saveState, setSaveState] = useState<SaveState>("idle");
-  const latest = useRef(cuts);
-  latest.current = cuts;
+  const latest = useRef(edits);
+  latest.current = edits;
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const sequence = useRef(0);
@@ -83,20 +121,20 @@ export function useEdits(api: ApiClient, trackId: string, words: readonly Word[]
   const saveNow = useCallback(() => {
     clearTimeout(timer.current);
     timer.current = undefined;
-    const toSave = [...latest.current];
+    const toSave = { cuts: [...latest.current.cuts], inserts: [...latest.current.inserts] };
     const n = ++sequence.current;
     setSaveState("saving");
-    queue.current = queue.current.then(() => api.saveCuts(trackId, toSave)).then(
+    queue.current = queue.current.then(() => api.saveEdits(trackId, toSave)).then(
       () => { if (n === sequence.current) setSaveState("saved"); },
       () => { if (n === sequence.current) setSaveState("failed"); });
   }, [api, trackId]);
 
   useEffect(() => {
-    if (!edits) return;
+    if (!changes) return;
     setSaveState("saving");
     clearTimeout(timer.current);
     timer.current = setTimeout(saveNow, SAVE_DELAY_MS);
-  }, [edits, saveNow]);
+  }, [changes, saveNow]);
 
   // Leaving the page: send a pending save now, and warn if a save hasn't landed (closing the tab).
   useEffect(() => {
@@ -114,11 +152,13 @@ export function useEdits(api: ApiClient, trackId: string, words: readonly Word[]
   return {
     /** Whether a transcript is loaded, so editing is possible. */
     ready: !!current,
-    deleted, cuts, remove, restore, undo, redo,
+    state,
+    deleted: state.deleted,
+    cuts: edits.cuts,
+    inserts: edits.inserts,
+    remove, restore, setPauses, setInsert, change, undo, redo,
     canUndo: !!current?.past.length,
     canRedo: !!current?.future.length,
     saveState, retrySave: saveNow,
   };
 }
-
-const EMPTY: ReadonlySet<number> = new Set();

@@ -1,5 +1,5 @@
 // The real API client: JSON over fetch with a Cognito ID token, and an S3 form POST upload.
-import { ApiError, contentTypeOf, type ApiClient, type BlogPost, type Track, type TrackSummary, type Transcript } from "./types";
+import { ApiError, contentTypeOf, type ApiClient, type BlogPost, type OffScript, type Track, type TrackSummary, type Transcript } from "./types";
 
 export function createHttpClient(baseUrl: string, getToken: () => Promise<string>, onUnauthorized: () => void): ApiClient {
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -12,7 +12,7 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
     return data as T;
   }
   const track = (data: { track: Track }): Track => ({
-    ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE", cuts: data.track.cuts ?? [],
+    ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE", cuts: data.track.cuts ?? [], inserts: data.track.inserts ?? [],
     proofreadStatus: data.track.proofreadStatus ?? "NONE", corrections: data.track.corrections ?? 0, transcriptRevision: data.track.transcriptRevision ?? 0,
   });
   const path = (trackId: string, rest = "") => `/tracks/${encodeURIComponent(trackId)}${rest}`;
@@ -51,8 +51,11 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
       if (!response.ok) throw new ApiError(response.status, "Could not load the transcript.");
       return (await response.json()) as Transcript;
     },
-    async saveCuts(trackId, cuts) {
-      return track(await request("PUT", `/tracks/${encodeURIComponent(trackId)}/edits`, { cuts }));
+    async saveEdits(trackId, { cuts, inserts }) {
+      return track(await request("PUT", `/tracks/${encodeURIComponent(trackId)}/edits`, { cuts, inserts }));
+    },
+    async getOffScript(trackId) {
+      return (await request<{ offScript: OffScript }>("GET", path(trackId, "/offscript"))).offScript;
     },
     async startExport(trackId, options) {
       return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/export`, options));

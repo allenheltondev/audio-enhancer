@@ -42,6 +42,10 @@ interface Props {
   onInsert(before: number, duration: number | undefined): void;
   /** Put back what Transcribe heard for a corrected word. */
   onRevert(index: number): Promise<void>;
+  /** Words a cut covers only part of (a timeline cut that splits them). */
+  partly?: ReadonlySet<number>;
+  /** Changes when the playhead was moved elsewhere (the timeline): the view scrolls to the active word. */
+  reveal?: number;
 }
 
 /** The open pause editor: which marker. */
@@ -52,8 +56,9 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 
 /** Keys that scroll the page; pressing one counts as the user taking over scrolling. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
+const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal }: Props) {
   const deleted = state.deleted;
   const paragraphs = useMemo(() => groupParagraphs(words), [words]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
@@ -63,6 +68,13 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
   const labels = useMemo(() => speakerLabels(words), [words]);
   const container = useRef<HTMLDivElement>(null);
   const { detached, follow, resume } = useFollowScroll(container, activeIndex, playing);
+  // Seeking from the timeline brings the transcript to the active word.
+  const revealed = useRef(reveal);
+  useEffect(() => {
+    if (reveal === revealed.current) return;
+    revealed.current = reveal;
+    follow();
+  }, [reveal]);
   const selection = useWordSelection(container);
   const tips = useCorrectionTips(container, words, onRevert);
 
@@ -172,7 +184,7 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
     <div className="transcript" ref={container} onClick={handleClick} onKeyDown={handleKeyDown} onPointerDown={selection.onPointerDown}
       onPointerOver={tips.onPointerOver} onPointerOut={tips.onPointerOut} onFocus={tips.onFocus} onBlur={tips.onBlur}>
       {paragraphs.map((p, n) => (
-        <ParagraphView key={p.first} paragraph={p} words={words} state={state} pauses={pauses} offScript={offScript}
+        <ParagraphView key={p.first} paragraph={p} words={words} state={state} pauses={pauses} offScript={offScript} partly={partly}
           open={editor && editor.index >= p.first && editor.index <= p.end ? editor : undefined}
           label={p.speaker && p.speaker !== paragraphs[n - 1]?.speaker ? labels.get(p.speaker) : undefined}
           speakerIndex={p.speaker ? [...labels.keys()].indexOf(p.speaker) : -1}
@@ -214,8 +226,8 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
   );
 }
 
-const ParagraphView = memo(function ParagraphView({ paragraph, words, state, pauses, offScript, open, label, speakerIndex, activeIndex, tip, tipProps }: {
-  paragraph: Paragraph; words: readonly Word[]; state: EditState; pauses: ReadonlyMap<number, Pause>; offScript: ReadonlySet<number>;
+const ParagraphView = memo(function ParagraphView({ paragraph, words, state, pauses, offScript, partly, open, label, speakerIndex, activeIndex, tip, tipProps }: {
+  paragraph: Paragraph; words: readonly Word[]; state: EditState; pauses: ReadonlyMap<number, Pause>; offScript: ReadonlySet<number>; partly: ReadonlySet<number>;
   open?: Marker; label?: string; speakerIndex: number; activeIndex: number; tip?: Tip; tipProps: TipProps;
 }) {
   const { deleted } = state;
@@ -225,8 +237,10 @@ const ParagraphView = memo(function ParagraphView({ paragraph, words, state, pau
     const cut = deleted.has(i);
     const fixed = word.original !== undefined;
     const off = !cut && offScript.has(i);
-    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " corrected" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}${off ? " offscript" : ""}`;
+    const part = !cut && partly.has(i);
+    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " corrected" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}${part ? " part-cut" : ""}${off ? " offscript" : ""}`;
     const title = cut ? "Deleted. Click to restore."
+      : part ? "Partly cut on the timeline"
       : off ? "Off-script: not in the blog post"
       : !fixed && isLowConfidence(word) ? "Low confidence" : undefined;
     spans.push(
@@ -577,8 +591,12 @@ function useFollowScroll(container: React.RefObject<HTMLElement | null>, activeI
   const userScrolled = useRef(false);
 
   useEffect(() => {
-    const onUser = () => { userScrolled.current = true; };
-    const onKey = (e: KeyboardEvent) => { if (SCROLL_KEYS.has(e.key)) onUser(); };
+    // Scrolling or keys in the docked player and timeline do not move the page.
+    const onUser = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest(".bottom-dock")) return;
+      userScrolled.current = true;
+    };
+    const onKey = (e: KeyboardEvent) => { if (SCROLL_KEYS.has(e.key)) onUser(e); };
     window.addEventListener("wheel", onUser, { passive: true });
     window.addEventListener("touchmove", onUser, { passive: true });
     window.addEventListener("keydown", onKey);
@@ -595,7 +613,8 @@ function useFollowScroll(container: React.RefObject<HTMLElement | null>, activeI
     const rect = el.getBoundingClientRect();
     // The nav scrolls away; the edit bar sticks to the top of the window.
     const top = Math.max(0, document.querySelector(".edit-bar")?.getBoundingClientRect().bottom ?? 0);
-    const bottom = document.querySelector(".player-bar")?.getBoundingClientRect().top ?? window.innerHeight;
+    // The player and the timeline (when open) are docked at the bottom.
+    const bottom = document.querySelector(".bottom-dock")?.getBoundingClientRect().top ?? window.innerHeight;
     const visible = rect.top >= top && rect.bottom <= bottom;
     if (userScrolled.current && !force) {
       // The user took over. Hand control back once they scroll the active word into view.

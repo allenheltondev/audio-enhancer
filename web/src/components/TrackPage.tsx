@@ -10,6 +10,7 @@ import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
 import { useEdits } from "../transcript/useEdits";
 import { useOffScript } from "../transcript/useOffScript";
+import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { PostLink } from "./PostLink";
 import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon } from "./icons";
@@ -31,6 +32,17 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const offScriptSet = useMemo(() => new Set(offScript.flagged), [offScript.flagged]);
   const remainingOffScript = offScript.flagged.filter((i) => !edits.deleted.has(i));
   const [notice, setNotice] = useState<string>();
+  const [timelineOpen, toggleTimeline] = useTimelineOpen();
+  /** Bumped when the timeline moves the playhead, so the transcript scrolls to the active word. */
+  const [reveal, setReveal] = useState(0);
+  const timelineSeek = useCallback((time: number) => { player.seek(time); setReveal((n) => n + 1); }, [player.seek]);
+  const showTimeline = timelineOpen && !!track?.rawUrl;
+  // The page's bottom padding and the floating "Follow playback" button make room for the open timeline.
+  useEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--dock-extra", showTimeline ? "var(--timeline-h)" : "0px");
+    return () => { root.removeProperty("--dock-extra"); };
+  }, [showTimeline]);
   /** The details the user opened or closed; until they choose, whichever step needs them is open. */
   const [panel, setPanel] = useState<Panel | null>();
   const openPanel = panel === undefined ? (track ? needsAttention(track) : undefined) : panel;
@@ -127,7 +139,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                         }}
                         dismissOffScript={() => { offScript.dismiss(); setNotice("Off-script highlights dismissed."); }}
                         saveState={edits.saveState} retrySave={edits.retrySave} />
-                      <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.state} offScript={offScriptSet}
+                      <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
+                        partly={edits.partly} reveal={reveal}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
@@ -147,13 +160,40 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
         </Container>
       </main>
       <audio ref={player.audioRef} preload="auto" />
-      <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
-        enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"} />
+      <div className={`bottom-dock${showTimeline ? " bottom-dock-timeline" : ""}`}>
+        {showTimeline && track && (
+          <Timeline trackId={track.trackId} source={player.source}
+            url={player.source === "enhanced" ? track.enhancedUrl : track.rawUrl}
+            time={player.time} duration={player.duration || (words?.length ? words[words.length - 1]!.end : 0)} playing={player.playing}
+            words={words} activeIndex={activeIndex} editable={edits.ready}
+            state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
+            change={(fn) => { setNotice(undefined); return edits.change(fn); }}
+            setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
+            seek={timelineSeek} />
+        )}
+        <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
+          enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}
+          timeline={track?.rawUrl ? { open: timelineOpen, toggle: toggleTimeline } : undefined} />
+      </div>
     </>
   );
 }
 
 type Panel = "sound" | "transcript" | "post" | "export";
+
+const TIMELINE_KEY = "audio-enhancer.timeline";
+
+/** Whether the timeline is open: closed until the user opens it, then remembered in this browser. */
+function useTimelineOpen(): [boolean, () => void] {
+  const [open, setOpen] = useState(() => {
+    try { return localStorage.getItem(TIMELINE_KEY) === "open"; } catch { return false; }
+  });
+  const toggle = useCallback(() => setOpen((o) => {
+    try { localStorage.setItem(TIMELINE_KEY, o ? "closed" : "open"); } catch { /* private mode: not remembered */ }
+    return !o;
+  }), []);
+  return [open, toggle];
+}
 
 /** The step that needs the user, if any: its details open by themselves. Everything else stays one line. */
 function needsAttention(track: Track): Panel | undefined {

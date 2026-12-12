@@ -152,10 +152,15 @@ which words are deleted and which pauses are shortened from them:
 - A deleted run of words is cut from its first word's start to the next kept word's start, so the pause
   after it goes too.
 - A shortened pause is a cut inside the gap between two words, centred, so what is left of the silence is
-  split evenly before and after it. A cut that contains no word is always a pause edit. Deleting the word
+  split evenly before and after it (exactly that centred cut, in a gap of 0.5 s or more). Deleting the word
   before a pause already cuts the whole pause, so a pause edit there is dropped rather than counted twice.
 - An insert strictly inside a cut is ignored (it would sit in removed audio); one at a cut's edge plays
   there. It is kept in the list, so restoring the words brings it back.
+- Any other cut is a timeline cut: a range that need not line up with words (a cough, half a word). On load
+  a cut that is exactly what a deleted run or a shortened pause would make is read as that; anything else is
+  a timeline cut. Cuts that overlap merge into one timeline cut, and every word wholly inside a cut shows as
+  deleted. Restoring such a word takes its own span out of the cut, so the word plays and the rest stays cut.
+  When proofreading rewrites the words, timeline cuts keep their times.
 
 `export` (absent until the first one) is `{status: RUNNING | READY | FAILED, format, source, startedAt,
 cutsDigest, audioUrl?, captionsUrl?}`. A worker Lambda with ffmpeg removes the cuts (with a 10 ms
@@ -252,6 +257,21 @@ pauses* trims every pause over 1 s to 0.6 s in one undoable step. *Add pause* in
 playback holds there, on Original and Enhanced, and the edited duration counts it. With a blog post linked,
 off-script words are highlighted (dashed amber) with a count; *Cut off-script audio* deletes them all in one
 undoable step and *Dismiss* hides the highlights for the browser session.
+
+For finer edits, *Timeline* in the player opens a waveform timeline docked above it (closed by default; the
+browser remembers the choice). It runs in the original audio's time, so cuts stay visible (shaded: deleted
+words red, shortened pauses blue, timeline cuts outlined) and added pauses show as green `+0.5s` markers.
+Zoom with the buttons or Ctrl/⌘ + scroll, *Fit* shows the whole recording, and the scroll wheel moves
+sideways. Click to jump there (the transcript follows); drag across the waveform to select any stretch of
+audio, a cough, a breath or half a word, and press Delete or *Cut* to remove it. Click a cut to select it:
+drag its edges, or focus an edge and use the arrow keys (10 ms, Shift for 100 ms), and *Restore* (or Delete on
+the focused cut) puts it back. Moving the edges of a deleted-word or shortened-pause cut turns it into a
+timeline cut over the new range. Keyboard: focus the waveform, arrows move the playhead, I and O set the
+selection's start and end. Every timeline edit is one undo step in the same history as transcript edits,
+and saves, plays and exports the same way. The waveform is computed in the browser from the audio (WAV is
+read directly; FLAC and MP3 are decoded a couple of MB at a time, so an hour stays at a few hundred MB at
+most; other formats are decoded whole only up to 16 MB). If it cannot be drawn, the timeline still shows
+the words and edits.
 Export renders the edits to an MP3 or WAV with captions. It is built on the shared Ready, Set, Cloud
 design system and sign-in, [`@readysetcloud/ui`](https://www.npmjs.com/package/@readysetcloud/ui).
 Try it without AWS first, against an in-browser fake API and sign-in with sample audio:

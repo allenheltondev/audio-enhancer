@@ -1,15 +1,20 @@
 // Transcript edit state: deleted words, shortened and added pauses, undo/redo, and autosaving.
 //
-// The EditState (deleted words, pause lengths, added pauses) is the editing view; the cuts and
-// inserts derived from it (editsFromState) are what is saved and what playback follows. Loading goes
-// the other way, with stateFromEdits.
+// The EditState (deleted words, pause lengths, added pauses, manual cuts from the timeline) is the
+// editing view; the cuts and inserts derived from it (editsFromState) are what is saved and what
+// playback follows. Loading goes the other way, with stateFromEdits. Transcript and timeline edits
+// share this one history, so undo, autosave, playback and the export digest see them all alike.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiClient, Cut, Insert, Word } from "../api/types";
-import { EMPTY_STATE, editsFromState, normalizeState, remapState, sameState, stateFromEdits, type EditState } from "./cuts";
+import {
+  EMPTY_STATE, classifyCuts, cutWords, editsFromState, normalizeState, remapState, restoreWords, sameState, stateFromEdits, type CutInfo, type EditState,
+} from "./cuts";
 
 const SAVE_DELAY_MS = 1000;
 const NO_CUTS: readonly Cut[] = [];
 const NO_INSERTS: readonly Insert[] = [];
+const NO_WORDS: ReadonlySet<number> = new Set();
+const NO_INFOS: readonly CutInfo[] = [];
 
 export type SaveState = "idle" | "saving" | "saved" | "failed";
 
@@ -70,16 +75,9 @@ export function useEdits(api: ApiClient, trackId: string, words: readonly Word[]
     return true;
   }, [current, commit]);
 
-  const setDeleted = useCallback((indices: readonly number[], deleted: boolean) => change((s) => {
-    const next = new Set(s.deleted);
-    for (const i of indices) {
-      if (deleted) next.add(i);
-      else next.delete(i);
-    }
-    return { ...s, deleted: next };
-  }), [change]);
-  const remove = useCallback((indices: readonly number[]) => setDeleted(indices, true), [setDeleted]);
-  const restore = useCallback((indices: readonly number[]) => setDeleted(indices, false), [setDeleted]);
+  const remove = useCallback((indices: readonly number[]) => change((s) => ({ ...s, deleted: new Set([...s.deleted, ...indices]) })), [change]);
+  /** Restores words, whether deleted in the transcript or inside a cut made on the timeline. */
+  const restore = useCallback((indices: readonly number[]) => change((s) => restoreWords(current!.words, s, indices)), [change, current]);
 
   /** Sets how much of the pauses after these words is kept, or with undefined restores them. One undo step. */
   const setPauses = useCallback((after: readonly number[], keep: number | undefined) => change((s) => {
@@ -149,11 +147,23 @@ export function useEdits(api: ApiClient, trackId: string, words: readonly Word[]
     };
   }, [saveNow]);
 
+  // What the transcript shows: every word wholly inside a cut is deleted, whatever made the cut.
+  const shown = useMemo(() => (current ? cutWords(current.words, edits.cuts) : { deleted: NO_WORDS, partly: NO_WORDS }), [current, edits.cuts]);
+  const view = useMemo<EditState>(() => ({ ...state, deleted: shown.deleted }), [state, shown]);
+  const infos = useMemo<readonly CutInfo[]>(() => (current ? classifyCuts(current.words, edits.cuts) : NO_INFOS), [current, edits.cuts]);
+
   return {
     /** Whether a transcript is loaded, so editing is possible. */
     ready: !!current,
+    /** The editing state as stored in the history. */
     state,
-    deleted: state.deleted,
+    /** The state as the transcript shows it: `deleted` holds every word wholly inside any cut. */
+    view,
+    deleted: shown.deleted,
+    /** Words a cut covers only part of (a timeline cut that splits a word). */
+    partly: shown.partly,
+    /** The saved cuts, each with what made it (deleted words, a shortened pause or a manual cut). */
+    infos,
     cuts: edits.cuts,
     inserts: edits.inserts,
     remove, restore, setPauses, setInsert, change, undo, redo,

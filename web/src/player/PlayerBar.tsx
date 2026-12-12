@@ -14,9 +14,11 @@ interface Props {
   /** Which sources exist; a missing one is shown disabled with the reason. */
   available: Record<SourceKey, boolean>;
   enhancedHint: string;
+  /** The timeline toggle: whether it is open, and opening or closing it. */
+  timeline?: { open: boolean; toggle(): void };
 }
 
-export function PlayerBar({ player, cuts, inserts, available, enhancedHint }: Props) {
+export function PlayerBar({ player, cuts, inserts, available, enhancedHint, timeline }: Props) {
   const { time, duration, playing, source } = player;
   const disabled = !source;
   const added = activeInserts(cuts, inserts);
@@ -57,8 +59,22 @@ export function PlayerBar({ player, cuts, inserts, available, enhancedHint }: Pr
             { value: "original", label: "Original", disabled: !available.original },
             { value: "enhanced", label: "Enhanced", disabled: !available.enhanced },
           ]} />
+        {timeline && (
+          <Button variant={timeline.open ? "secondary" : "ghost"} size="sm" className="timeline-toggle" onClick={timeline.toggle}
+            aria-expanded={timeline.open} aria-controls="timeline" title={timeline.open ? "Hide the timeline" : "Show the waveform timeline for detailed edits"}>
+            <TimelineIcon /> <span className="timeline-toggle-label">Timeline</span>
+          </Button>
+        )}
       </div>
       {player.error && <p className="player-error" role="alert">{player.error}</p>}
     </div>
+  );
+}
+
+function TimelineIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2M21 12h0" />
+    </svg>
   );
 }

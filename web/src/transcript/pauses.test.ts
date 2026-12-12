@@ -12,7 +12,7 @@ const w = (text: string, start: number, end: number): Word => ({ text, start, en
 // Gaps: a-b 0.2, b-c 1.8, c-d 0.5, d-e 0.4, e-f 1.2
 const words = [w("a", 0, 0.5), w("b", 0.7, 1.0), w("c", 2.8, 3.2), w("d", 3.7, 4.0), w("e", 4.4, 4.8), w("f", 6.0, 6.5)];
 const state = (deleted: number[] = [], pauses: [number, number][] = [], inserts: [number, number][] = []): EditState =>
-  ({ deleted: new Set(deleted), pauses: new Map(pauses), inserts: new Map(inserts) });
+  ({ deleted: new Set(deleted), pauses: new Map(pauses), inserts: new Map(inserts), manual: [] });
 /** What a reload sees: the saved edits read back. */
 const reload = (s: EditState) => stateFromEdits(words, JSON.parse(JSON.stringify(editsFromState(words, s))));
 

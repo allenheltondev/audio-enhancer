@@ -56,3 +56,12 @@ export const LinkIcon = ({ size = 16 }: Props) => (
 export const CloseIcon = ({ size = 18 }: Props) => (
   <svg {...svg(size)}><path d="M6 6l12 12M18 6 6 18" /></svg>
 );
+export const ZoomInIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6M11 8v6" /></svg>
+);
+export const ZoomOutIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6" /></svg>
+);
+export const FitIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3M4 5v14M20 5v14" /></svg>
+);

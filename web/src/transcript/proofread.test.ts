@@ -36,7 +36,7 @@ describe("remapDeleted", () => {
 });
 
 const state = (deleted: Set<number>, pauses: [number, number][] = [], inserts: [number, number][] = []): EditState =>
-  ({ deleted, pauses: new Map(pauses), inserts: new Map(inserts) });
+  ({ deleted, pauses: new Map(pauses), inserts: new Map(inserts), manual: [] });
 
 describe("remapHistory", () => {
   it("carries the present and every undo and redo state over to the new words", () => {

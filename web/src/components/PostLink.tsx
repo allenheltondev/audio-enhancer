@@ -1,6 +1,6 @@
 // The blog post a recording narrates, from Booked: link one with a searchable picker, see or unlink
-// it. Proofreading checks the transcript against the post's text, but only when it runs again, so
-// after a change the panel offers to proofread again.
+// it. Linking a post reruns proofreading against the post's text by itself; after unlinking the panel
+// offers to proofread again without it.
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Input, Modal, Skeleton, Spinner } from "@readysetcloud/ui";
 import type { ApiClient, BlogPost, Track } from "../api/types";
@@ -22,7 +22,7 @@ export function PostLink({ api, track, setPost, proofread, proofreadPending }: P
   const [unlinking, setUnlinking] = useState(false);
   const [error, setError] = useState<string>();
   /** Set after a link or unlink, until proofreading runs again. */
-  const [changed, setChanged] = useState<"linked" | "unlinked">();
+  const [changed, setChanged] = useState<"unlinked">();
   const post = track.post;
   const running = track.proofreadStatus === "RUNNING";
   useEffect(() => { if (running) setChanged(undefined); }, [running]);
@@ -65,14 +65,14 @@ export function PostLink({ api, track, setPost, proofread, proofreadPending }: P
       )}
       {canProofread && (
         <div className="post-rerun" role="status">
-          <span>{changed === "linked" ? "Proofread again to use the post's text." : "Proofread again without the post."}</span>
+          <span>Proofread again without the post.</span>
           <Button size="sm" loading={proofreadPending} onClick={proofread}>Proofread again</Button>
         </div>
       )}
       {error && <Alert variant="error">{error}</Alert>}
       {picking && (
         <PostPicker api={api} current={post?.contentId} onClose={() => setPicking(false)}
-          onPick={async (contentId) => { await setPost(contentId); setError(undefined); setChanged("linked"); setPicking(false); }} />
+          onPick={async (contentId) => { await setPost(contentId); setError(undefined); setChanged(undefined); setPicking(false); }} />
       )}
     </Card>
   );

@@ -328,6 +328,14 @@ async function invokeProofreader(deps: Deps, track: Track): Promise<{ track: Tra
   }
 }
 
+/** Starts a new proofreading job for a READY transcript; a job already running is superseded (its result is ignored). */
+async function startProofread(deps: Deps, track: Track): Promise<{ track: Track; error?: unknown }> {
+  // Tracks transcribed before proofreading existed have only words.json, which is still untouched.
+  const raw = transcriptKey(track, "words.raw.json");
+  if (!(await deps.storage.exists(raw))) await deps.storage.putJson(raw, await deps.storage.getJson(transcriptKey(track, "words.json")));
+  return invokeProofreader(deps, await deps.tracks.patch(track, proofreadRunning(deps)));
+}
+
 /** The worker marks its job DONE or FAILED; one RUNNING for too long has crashed or timed out. */
 async function refreshProofread(deps: Deps, track: Track): Promise<Track> {
   if (track.proofreadStatus !== "RUNNING" || Date.parse(deps.now()) - Date.parse(track.proofreadStartedAt ?? "") <= PROOFREAD_STALE_MS) return track;
@@ -513,10 +521,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const track = await refreshProofread(deps, await refreshTranscript(deps, found));
       if (track.transcriptStatus !== "READY") return error(409, "The track has no transcript yet.");
       if (track.proofreadStatus === "RUNNING") return json(202, { track: await view(deps, track) });
-      // Tracks transcribed before proofreading existed have only words.json, which is still untouched.
-      const raw = transcriptKey(track, "words.raw.json");
-      if (!(await deps.storage.exists(raw))) await deps.storage.putJson(raw, await deps.storage.getJson(transcriptKey(track, "words.json")));
-      const started = await invokeProofreader(deps, await deps.tracks.patch(track, proofreadRunning(deps)));
+      const started = await startProofread(deps, track);
       if (started.error) return error(503, "Proofreading could not be started. Try again.");
       return json(202, { track: await view(deps, started.track) });
     }
@@ -583,10 +588,14 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       }
       const script = markdownToScript(post.markdown);
       if (!script) return error(422, "That post has no text to compare the recording with.");
-      // The script first, so a track that names a post always has its text. Proofreading is not rerun: the user chooses.
+      // The script first, so a track that names a post always has its text.
       await deps.storage.putJson(scriptKey(track), { contentId: post.contentId, script });
       const updated = await deps.tracks.patch(track, { post: { contentId: post.contentId, title: post.title, url: post.url } });
-      return json(200, { track: await view(deps, updated) });
+      // Proofread again with the post as the guide. A run in progress may have started without it, so it is
+      // replaced. With no transcript yet, the run that follows transcription reads the script by itself.
+      const linked = await refreshTranscript(deps, updated);
+      const result = linked.transcriptStatus === "READY" ? (await startProofread(deps, linked)).track : linked;
+      return json(200, { track: await view(deps, result) });
     }
     case "DELETE /tracks/{trackId}/post": {
       const track = await deps.tracks.get(userId, trackId);

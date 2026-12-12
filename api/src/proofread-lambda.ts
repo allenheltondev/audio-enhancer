@@ -1,7 +1,8 @@
 // AWS wiring for the proofreading worker: a plain Node Lambda the API invokes asynchronously with a
-// ProofreadJob. The model is Claude in Amazon Bedrock (the bedrock-mantle Messages API endpoint),
-// signed with the function's IAM role; there is no API key.
-import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
+// ProofreadJob. The model is Claude in Amazon Bedrock, called through bedrock-runtime with a US
+// inference profile (newer models are not served in a single region), signed with the function's
+// IAM role; there is no API key.
+import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
@@ -21,7 +22,7 @@ const MODEL = required("PROOFREAD_MODEL");
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 const s3 = new S3Client({});
 // The SDK retries throttling, 5xx and connection errors itself; one request is a few thousand tokens.
-const claude = new AnthropicBedrockMantle({ awsRegion: process.env.AWS_REGION, maxRetries: 4, timeout: 5 * 60 * 1000 });
+const claude = new AnthropicBedrock({ awsRegion: process.env.AWS_REGION, maxRetries: 4, timeout: 5 * 60 * 1000 });
 
 const model: Model = {
   async generate({ instructions, context, prompt, schema, maxTokens }) {

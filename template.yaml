@@ -21,10 +21,11 @@ Parameters:
     Type: String
     Default: ''
     Description: Route53 hosted zone id for BaseCustomDomain. The stack validates its ACM certificates and creates the A records here.
-  ProofreadModel:
+  ProofreadModelId:
     Type: String
-    Default: anthropic.claude-sonnet-5-5
-    Description: Claude model in Amazon Bedrock (bedrock-mantle model ID) that proofreads transcripts. The account needs access to it.
+    Default: us.anthropic.claude-sonnet-5-5
+    Description: Inference profile ID of the Claude model in Amazon Bedrock that proofreads transcripts.
+    # Renamed from ProofreadModel when its values changed form: a deploy reuses an existing parameter's old value.
   BookedApiUrl:
     Type: String
     Default: auto
@@ -274,7 +275,7 @@ Resources:
         Variables:
           TRACKS_TABLE: !Ref TracksTable
           MEDIA_BUCKET: !Ref MediaBucket
-          PROOFREAD_MODEL: !Ref ProofreadModel
+          PROOFREAD_MODEL: !Ref ProofreadModelId
       EventInvokeConfig:
         MaximumRetryAttempts: 0 # a failed run is reported as FAILED and the user runs it again
       Policies:
@@ -285,12 +286,12 @@ Resources:
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:UpdateItem]
               Resource: !GetAtt TracksTable.Arn
-            # The Messages API endpoint of Claude in Amazon Bedrock (bedrock-mantle) authorizes calls with this
-            # one action. Its model resource ARNs are not documented well enough to pin reliably, so the resource
-            # is '*'; the role can do nothing else in Bedrock.
+            # The inference profile in this region, and the Anthropic models it routes to in any US region.
             - Effect: Allow
-              Action: bedrock-mantle:CreateInference
-              Resource: '*'
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource:
+                - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ProofreadModelId}
+                - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.*
     Metadata:
       BuildMethod: esbuild
       BuildProperties:

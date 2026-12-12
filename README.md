@@ -49,7 +49,7 @@ The endpoint costs nothing while idle, but the first job after idle waits severa
 GPU instance to start.
 
 Proofreading calls Claude in Amazon Bedrock. Before deploying, make sure the account has access to
-the model in the stack's `ProofreadModel` parameter (default `anthropic.claude-sonnet-5-5`) in the
+the model in the stack's `ProofreadModelId` parameter (default `anthropic.claude-sonnet-5-5`) in the
 region you deploy to: see Amazon Bedrock's model access page in the console. Without it, transcripts
 still work; proofreading just reports FAILED.
 
@@ -74,7 +74,7 @@ One-time prerequisites:
 - The Route 53 hosted zone for the base domain (e.g. `readysetcloud.io`). The stack requests and DNS-validates
   its own ACM certificates in that zone. CloudFront only accepts certificates from `us-east-1`, which is
   why the stack and the workflow are pinned to that region.
-- Bedrock model access for `ProofreadModel`, as above.
+- Bedrock model access for `ProofreadModelId`, as above.
 - The SageMaker endpoint (`enhancement/endpoint.yaml`), which the app deploys do not touch. Run the
   **Deploy enhancement endpoint** workflow (`.github/workflows/deploy-endpoint.yml`) by hand and pick the
   environment: it builds the image, pushes it to ECR and deploys the endpoint `audio-enhancer-<environment>`.
@@ -177,8 +177,8 @@ else the model proposes is dropped and the Transcribe text stands. Each changed 
 Transcribe heard in `original`. Transcribe's words are kept untouched in `words.raw.json`, so running
 again always starts from them, and reverting (all, or one word at a time) restores them.
 
-The model is the stack's `ProofreadModel` parameter (default `anthropic.claude-sonnet-5-5`, on the
-`bedrock-mantle` Messages API endpoint, signed with the worker's IAM role). Cost grows with transcript
+The model is the stack's `ProofreadModelId` parameter (default `us.anthropic.claude-sonnet-5-5`, a US
+inference profile called through `bedrock-runtime`, signed with the worker's IAM role). Cost grows with transcript
 length: the glossary pass reads the transcript once, the second pass reads it about 1.5 times more
 (the context overlaps) plus the glossary for every 300 words (cached after the first request), and the
 model's reasoning is billed as output. Expect very roughly 100,000-200,000 tokens for an hour of speech; see

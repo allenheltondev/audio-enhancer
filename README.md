@@ -49,9 +49,8 @@ The endpoint costs nothing while idle, but the first job after idle waits severa
 GPU instance to start.
 
 Proofreading calls Claude in Amazon Bedrock. Before deploying, make sure the account has access to
-the model in the stack's `ProofreadModelId` parameter (default `anthropic.claude-sonnet-5-5`) in the
-region you deploy to: see Amazon Bedrock's model access page in the console. Without it, transcripts
-still work; proofreading just reports FAILED.
+the model in the stack's `ProofreadModelId` parameter (default `us.anthropic.claude-sonnet-5-5`,
+a US inference profile). Without it, transcripts still work; proofreading reports FAILED with the reason.
 
 ### Production deploy
 

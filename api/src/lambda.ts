@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { InvokeEndpointAsyncCommand, SageMakerRuntimeClient } from "@aws-sdk/client-sagemaker-runtime";
 import { TranscribeClient, GetTranscriptionJobCommand, StartTranscriptionJobCommand } from "@aws-sdk/client-transcribe";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
@@ -23,11 +23,16 @@ const EXPORT_FUNCTION = required("EXPORT_FUNCTION");
 const PROOFREAD_FUNCTION = required("PROOFREAD_FUNCTION");
 /** The stack resolves this to Booked's URL or "none"; anything that is not a URL turns linking blog posts off. */
 const BOOKED_API_URL = /^https?:\/\//.test(process.env.BOOKED_API_URL ?? "") ? process.env.BOOKED_API_URL! : "";
+/** The public bucket finished narrations are published to ("none" or empty turns publishing off), and an optional folder in it. */
+const PUBLISH_BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(process.env.PUBLISH_BUCKET ?? "") && process.env.PUBLISH_BUCKET !== "none" ? process.env.PUBLISH_BUCKET! : "";
+const PUBLISH_PREFIX = (process.env.PUBLISH_PREFIX ?? "").replace(/^\/+/, "").replace(/([^/])$/, "$1/");
 const MAX_UPLOAD_BYTES = 1024 ** 3; // SageMaker async inference accepts payloads up to 1 GB
 const URL_SECONDS = 900;
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 const s3 = new S3Client({});
+// The public bucket may live in another region than this stack.
+const publishS3 = new S3Client({ followRegionRedirects: true });
 const sagemaker = new SageMakerRuntimeClient({});
 const transcribe = new TranscribeClient({});
 const lambda = new LambdaClient({});
@@ -124,6 +129,16 @@ const deps: Deps = {
     },
   },
   activity: { track: putActivity },
+  publisher: PUBLISH_BUCKET ? {
+    async publish(sourceKey, name, contentType) {
+      const key = `${PUBLISH_PREFIX}${name}`;
+      // Readable by anyone through the object's own ACL, the way the files were published by hand.
+      await publishS3.send(new CopyObjectCommand({ Bucket: PUBLISH_BUCKET, Key: key, ACL: "public-read",
+        CopySource: `${BUCKET}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`,
+        MetadataDirective: "REPLACE", ContentType: contentType }));
+      return `https://${PUBLISH_BUCKET}.s3.amazonaws.com/${key.split("/").map(encodeURIComponent).join("/")}`;
+    },
+  } : undefined,
   booked: BOOKED_API_URL ? createBookedClient(BOOKED_API_URL) : undefined,
   newId: randomUUID,
   now: () => new Date().toISOString(),

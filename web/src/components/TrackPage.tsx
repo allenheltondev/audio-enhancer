@@ -127,7 +127,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
               {openPanel === "export" && track.rawUrl && (
                 <div className="status-panel">
                   <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
-                    pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)} />
+                    pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)}
+                    publish={() => void run("publish")} publishPending={!!pending.publish} publishError={actionError.publish} />
                 </div>
               )}
 
@@ -259,8 +260,10 @@ function StatusStrip({ track, open, toggle }: { track: Track; open: Panel | null
     ...(track.bookedEnabled || track.post
       ? [{ panel: "post" as const, tone: track.post ? "done" as const : "idle" as const, label: track.post?.title ?? "Link a blog post", icon: <LinkIcon size={16} /> }] : []),
     ...(track.rawUrl
-      ? [{ panel: "export" as const, tone: exported === "RUNNING" ? "working" as const : exported === "FAILED" ? "error" as const : "idle" as const,
-          label: exported === "RUNNING" ? "Exporting" : "Export", icon: <DownloadIcon size={16} /> }] : []),
+      ? [{ panel: "export" as const, tone: exported === "RUNNING" || track.publication?.status === "PENDING" ? "working" as const
+            : exported === "FAILED" || track.publication?.status === "FAILED" ? "error" as const : track.publication?.status === "DONE" ? "done" as const : "idle" as const,
+          label: track.publication?.status === "PENDING" ? "Publishing" : exported === "RUNNING" ? "Exporting"
+            : track.publication?.status === "DONE" ? "Published" : track.publishEnabled ? "Export & publish" : "Export", icon: <DownloadIcon size={16} /> }] : []),
   ];
   return (
     <div className="status-strip" role="group" aria-label="Processing and export">

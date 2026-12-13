@@ -778,8 +778,8 @@ const postRoute = "PUT /tracks/{trackId}/post";
 const unlinkRoute = "DELETE /tracks/{trackId}/post";
 const scriptKey = "transcripts/alice/track-1/script.json";
 const POSTS: BlogPostWithText[] = [
-  { contentId: "c-2", title: "Studio sound at home", publishDate: "2026-11-02", url: "https://blog.example/studio", markdown: "# Studio sound\n\nA **quiet** room, and [a mic](https://x.example).\n\n```sh\nffmpeg -i in.wav\n```" },
-  { contentId: "c-1", title: "Only code", publishDate: "2026-10-01", url: null, markdown: "```\nnothing to read\n```" },
+  { contentId: "c-2", title: "Studio sound at home", publishDate: "2026-11-02", url: "https://blog.example/studio", slug: "studio", markdown: "# Studio sound\n\nA **quiet** room, and [a mic](https://x.example).\n\n```sh\nffmpeg -i in.wav\n```" },
+  { contentId: "c-1", title: "Only code", publishDate: "2026-10-01", url: null, slug: null, markdown: "```\nnothing to read\n```" },
 ];
 
 /** A world with Booked turned on; `failWith` makes every Booked call fail. */
@@ -821,7 +821,7 @@ test("booked: linking stores the post on the track and its spoken text next to t
   await w.call("alice", "POST /tracks", { body: upload });
   const linked = await w.call("alice", postRoute, { trackId: "track-1", body: { contentId: "c-2" } });
   assert.equal(linked.status, 200);
-  assert.deepEqual(linked.body.track.post, { contentId: "c-2", title: "Studio sound at home", url: "https://blog.example/studio" });
+  assert.deepEqual(linked.body.track.post, { contentId: "c-2", title: "Studio sound at home", url: "https://blog.example/studio", slug: "studio" });
   assert.deepEqual(w.json.get(scriptKey), { contentId: "c-2", script: "Studio sound\n\nA quiet room, and a mic." });
   assert.deepEqual(w.calls, [{ op: "get c-2", authorization: "Bearer token-of-alice" }]);
   assert.equal(w.proofreads.length, 0, "no transcript yet: the run after transcription reads the script");
@@ -928,6 +928,70 @@ test("booked: a recording started from a post is linked before any audio arrives
   const off = world();
   assert.equal((await off.call("alice", "POST /tracks", { body: { ...upload, contentId: "c-2" } })).status, 404, "Booked is not connected");
   assert.equal((await off.call("alice", "GET /tracks")).body.bookedEnabled, false);
+});
+
+test("publish: copies a current MP3 export to the public bucket under the post's slug, starting the export when there is none", async () => {
+  const route = "POST /tracks/{trackId}/publish";
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  assert.equal((await w.call("alice", route, { trackId: "track-1" })).status, 404, "no public bucket configured");
+  const published: { sourceKey: string; name: string }[] = [];
+  let fail = false;
+  w.deps.publisher = { async publish(sourceKey, name) {
+    if (fail) throw new Error("AccessDenied");
+    published.push({ sourceKey, name });
+    return `https://pub.example/${name}`;
+  } };
+  w.objects.add(w.tracks.get("alice/track-1")!.rawKey);
+  const unlinked = await w.call("alice", route, { trackId: "track-1" });
+  assert.equal(unlinked.status, 409);
+  assert.match(unlinked.body.message, /Link the blog post/);
+
+  // Linked before slugs were kept: the name comes from the post's URL.
+  const track = () => w.tracks.get("alice/track-1")!;
+  w.tracks.set("alice/track-1", { ...track(), status: "UPLOADED", post: { contentId: "c-2", title: "T", url: "https://blog.example/posts/My-Post/" } });
+  const started = await w.call("alice", route, { trackId: "track-1" });
+  assert.equal(started.status, 202);
+  assert.equal(started.body.track.publication.status, "PENDING");
+  assert.equal(started.body.track.publishName, "my-post.mp3");
+  assert.deepEqual([track().export!.format, track().export!.source, track().export!.status], ["mp3", "raw", "RUNNING"]);
+  assert.equal(w.exported.length, 1);
+  assert.equal((await w.call("alice", route, { trackId: "track-1" })).status, 202, "asking again while it waits changes nothing");
+  assert.equal(w.exported.length, 1);
+  assert.equal(published.length, 0);
+
+  // The worker finishes; the next look at the track publishes it.
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "READY" } });
+  const seen = await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(published, [{ sourceKey: track().export!.audioKey, name: "my-post.mp3" }]);
+  assert.equal(seen.body.track.publication.status, "DONE");
+  assert.equal(seen.body.track.publication.url, "https://pub.example/my-post.mp3");
+  const [row] = (await w.call("alice", "GET /tracks")).body.tracks;
+  assert.deepEqual([row.publishStatus, row.publishCurrent], ["DONE", true]);
+
+  // Nothing changed: publishing again reuses the export. A slug from Booked wins over the URL.
+  w.tracks.set("alice/track-1", { ...track(), post: { ...track().post!, slug: "booked-slug" } });
+  assert.equal((await w.call("alice", route, { trackId: "track-1" })).status, 200);
+  assert.equal(w.exported.length, 1);
+  assert.equal(published[1]!.name, "booked-slug.mp3");
+
+  // New edits: the published file is out of date, and publishing renders again.
+  await w.call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 1, end: 2 }] } });
+  assert.equal((await w.call("alice", "GET /tracks")).body.tracks[0].publishCurrent, false);
+  assert.equal((await w.call("alice", route, { trackId: "track-1" })).status, 202);
+  assert.equal(w.exported.length, 2);
+  // The copy fails: the reason is kept for the page.
+  fail = true;
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "READY" } });
+  const failed = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.publication;
+  assert.equal(failed.status, "FAILED");
+  assert.match(failed.error, /AccessDenied/);
+  // The export fails: so does a publication waiting for it.
+  fail = false;
+  await w.call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [] } });
+  await w.call("alice", route, { trackId: "track-1" });
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "FAILED" } });
+  assert.equal((await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.publication.status, "FAILED");
 });
 
 test("suggestions: read from what the proofreading worker stored, and only for a finished run", async () => {

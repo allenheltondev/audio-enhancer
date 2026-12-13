@@ -62,6 +62,9 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
       const data = await request<{ transcriptRevision?: number; suggestions?: Suggestion[] }>("GET", path(trackId, "/suggestions"));
       return { transcriptRevision: data.transcriptRevision ?? 0, suggestions: data.suggestions ?? [] };
     },
+    async publish(trackId) {
+      return track(await request("POST", path(trackId, "/publish")));
+    },
     async startExport(trackId, options) {
       return track(await request("POST", `/tracks/${encodeURIComponent(trackId)}/export`, options));
     },

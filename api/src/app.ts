@@ -45,6 +45,7 @@ export interface Track {
   inserts?: Insert[];
   /** The latest export of the edited audio. */
   export?: TrackExport;
+  publication?: Publication;
   /** Missing means NONE. DONE means words.json holds the proofread words; NONE means it holds Transcribe's. */
   proofreadStatus?: ProofreadStatus;
   /** The current proofreading job; a worker only records its result while its job is still this one. */
@@ -62,7 +63,20 @@ export interface Track {
   duration?: number;
 }
 
-export interface LinkedPost { contentId: string; title: string; url: string | null }
+export interface LinkedPost { contentId: string; title: string; url: string | null; slug?: string | null }
+
+/** Publishing the finished narration to the public bucket, under the linked post's name. */
+export interface Publication {
+  /** PENDING: waiting for the MP3 export it started (or found running) to finish. */
+  status: "PENDING" | "DONE" | "FAILED";
+  /** The file name, `<post slug>.mp3`. */
+  name: string;
+  url?: string;
+  publishedAt?: string;
+  /** editsDigest of the edits in the published file. */
+  cutsDigest?: string;
+  error?: string;
+}
 
 export type ExportSource = "enhanced" | "raw";
 export type ExportStatus = "RUNNING" | "READY" | "FAILED";
@@ -141,6 +155,11 @@ export interface Deps {
   activity: {
     /** Tells the shared badge chest that the user did something. `id` makes a repeat of the same occurrence count once. */
     track(userId: string, action: ActivityAction, id: string): Promise<void>;
+  };
+  /** The public bucket finished narrations go to, or undefined when the stack has no PublishBucket (publishing is off). */
+  publisher?: {
+    /** Copies an object of the media bucket to the public bucket as `name`, readable by anyone, and returns its URL. */
+    publish(sourceKey: string, name: string, contentType: string): Promise<string>;
   };
   /** The Booked API, or undefined when the stack has no BookedApiUrl (linking blog posts is off). */
   booked?: Booked;
@@ -374,6 +393,55 @@ async function refreshExport(deps: Deps, track: Track): Promise<Track> {
   return deps.tracks.patch(track, { export: { ...current, status: "FAILED" } });
 }
 
+/** Renders the saved edits in the background. Throws if the worker cannot be started, after marking the export FAILED. */
+async function startExport(deps: Deps, track: Track, format: ExportFormat, source: ExportSource, fields: Partial<Track> = {}): Promise<Track> {
+  const exportId = deps.newId();
+  const started: TrackExport = {
+    exportId, status: "RUNNING", format, source, startedAt: deps.now(),
+    audioKey: `exports/${track.userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: editsDigest(track.cuts ?? [], track.inserts ?? []),
+  };
+  const updated = await deps.tracks.patch(track, { ...fields, export: started });
+  try {
+    await deps.exporter.start({ userId: track.userId, trackId: track.trackId, exportId });
+  } catch (startError) {
+    await deps.tracks.patch(updated, { export: { ...started, status: "FAILED" } });
+    throw startError;
+  }
+  return updated;
+}
+
+/** The published file's name for a post: its Booked slug, or for posts linked before slugs were kept, the last part of its URL. */
+export function publishName(post: LinkedPost): string | undefined {
+  let slug = post.slug ?? undefined;
+  if (!slug && post.url) {
+    try { slug = new URL(post.url).pathname.split("/").filter(Boolean).pop()?.toLowerCase(); } catch { /* not a URL */ }
+  }
+  return slug && /^[a-z0-9][a-z0-9-]{0,199}$/.test(slug) ? `${slug}.mp3` : undefined;
+}
+
+/** Copies the finished export to the public bucket and records the outcome. */
+async function finishPublication(deps: Deps, track: Track, name: string): Promise<Track> {
+  const done = track.export!;
+  try {
+    const url = await deps.publisher!.publish(done.audioKey, name, EXPORT_TYPES.mp3);
+    return await deps.tracks.patch(track, { publication: { status: "DONE", name, url, publishedAt: deps.now(), cutsDigest: done.cutsDigest } });
+  } catch (cause) {
+    console.error(cause);
+    const message = (cause instanceof Error ? cause.message : String(cause)).replace(/\s+/g, " ").trim().slice(0, 300);
+    return deps.tracks.patch(track, { publication: { ...track.publication, status: "FAILED", name, error: `The file could not be copied to the public bucket: ${message}` } });
+  }
+}
+
+/** A publication waiting for its export: publishes when the export is ready, fails with it. */
+async function refreshPublication(deps: Deps, track: Track): Promise<Track> {
+  const pending = track.publication;
+  if (pending?.status !== "PENDING") return track;
+  if (!deps.publisher) return deps.tracks.patch(track, { publication: { ...pending, status: "FAILED", error: "Publishing is not set up." } });
+  if (track.export?.status === "READY" && track.export.format === "mp3") return finishPublication(deps, track, pending.name);
+  if (track.export?.status === "RUNNING") return track;
+  return deps.tracks.patch(track, { publication: { ...pending, status: "FAILED", error: "The export failed. Trying again often works." } });
+}
+
 const EXPORT_TYPES: Record<ExportFormat, string> = { mp3: "audio/mpeg", wav: "audio/wav" };
 
 async function exportView(deps: Deps, track: Track) {
@@ -389,7 +457,7 @@ async function exportView(deps: Deps, track: Track) {
 
 /** Whether anything is still running for the track, so its stored state may be behind. */
 const inFlight = (track: Track) => track.status === "UPLOADING" || track.status === "ENHANCING" || track.transcriptStatus === "TRANSCRIBING"
-  || track.proofreadStatus === "RUNNING" || track.export?.status === "RUNNING";
+  || track.proofreadStatus === "RUNNING" || track.export?.status === "RUNNING" || track.publication?.status === "PENDING";
 
 /**
  * One row of the recordings list: where the recording stands and how long it is. Tracks with work in
@@ -400,7 +468,7 @@ async function summarize(deps: Deps, stored: Track) {
   let track = stored;
   try {
     if (inFlight(track)) {
-      track = await refreshProofread(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, track)))));
+      track = await refreshProofread(deps, await refreshPublication(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, track))))));
     }
     if (track.transcriptStatus === "READY" && track.duration === undefined) {
       // Transcribed before durations were kept: read it once from the words.
@@ -425,6 +493,9 @@ async function summarize(deps: Deps, stored: Track) {
     exportStatus: track.export?.status,
     /** Whether the latest export has the edits as they are now. */
     exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(cuts, inserts),
+    publishStatus: track.publication?.status,
+    /** Whether the published file has the edits as they are now. */
+    publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === editsDigest(cuts, inserts),
   };
 }
 
@@ -441,6 +512,9 @@ async function view(deps: Deps, track: Track) {
     corrections: proofreadCorrections ?? 0,
     transcriptRevision: track.transcriptRevision ?? 0,
     bookedEnabled: !!deps.booked,
+    publishEnabled: !!deps.publisher,
+    /** What the published file would be called, when a post that can name it is linked. */
+    publishName: track.post ? publishName(track.post) : undefined,
     transcriptUrl: track.transcriptStatus === "READY"
       ? await deps.storage.presignInline(transcriptKey(track, "words.json"), "application/json") : undefined,
     rawUrl: track.status === "UPLOADING" ? undefined : await deps.storage.presignDownload(rawKey, track.filename, track.contentType),
@@ -474,7 +548,7 @@ async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentI
   if (!script) return error(422, "That post has no text to compare the recording with.");
   // The script first, so a track that names a post always has its text.
   await deps.storage.putJson(scriptKey(track), { contentId: post.contentId, script });
-  return { contentId: post.contentId, title: post.title, url: post.url };
+  return { contentId: post.contentId, title: post.title, url: post.url, slug: post.slug };
 }
 
 export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> {
@@ -513,7 +587,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
-      const refreshed = await refreshProofread(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, track)))));
+      const refreshed = await refreshProofread(deps, await refreshPublication(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, track))))));
       return json(200, { track: await view(deps, refreshed) });
     }
     case "POST /tracks/{trackId}/uploaded": {
@@ -568,19 +642,31 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const enhanced = track.status === "ENHANCED" && !!track.enhancedKey;
       const source: ExportSource = requested ?? (enhanced ? "enhanced" : "raw");
       if (source === "enhanced" && !enhanced) return error(409, "The track has not been enhanced.");
-      const exportId = deps.newId();
-      const started: TrackExport = {
-        exportId, status: "RUNNING", format, source, startedAt: deps.now(),
-        audioKey: `exports/${userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: editsDigest(track.cuts ?? [], track.inserts ?? []),
-      };
-      const updated = await deps.tracks.patch(track, { export: started });
-      try {
-        await deps.exporter.start({ userId, trackId: track.trackId, exportId });
-      } catch (startError) {
-        await deps.tracks.patch(updated, { export: { ...started, status: "FAILED" } });
-        throw startError;
+      return json(202, { track: await view(deps, await startExport(deps, track, format, source)) });
+    }
+    case "POST /tracks/{trackId}/publish": {
+      if (!deps.publisher) return error(404, "Publishing is not set up for this app.");
+      const found = await deps.tracks.get(userId, trackId);
+      if (!found) return error(404, "Track not found.");
+      const track = await refreshPublication(deps, await refreshExport(deps, await refresh(deps, found)));
+      if (track.publication?.status === "PENDING") return json(202, { track: await view(deps, track) });
+      if (!track.post) return error(409, "Link the blog post this recording narrates first: the published file is named after it.");
+      const name = publishName(track.post);
+      if (!name) return error(409, "The linked post has no slug to name the file after. Link the post again.");
+      if (!(await deps.storage.exists(track.rawKey))) return error(409, "The upload has not finished.");
+      if (track.status === "ENHANCING") return error(409, "Enhancement is still running. Publish when it has finished.");
+      const enhanced = track.status === "ENHANCED" && !!track.enhancedKey;
+      const source: ExportSource = enhanced ? "enhanced" : "raw";
+      const latest = track.export;
+      const digest = editsDigest(track.cuts ?? [], track.inserts ?? []);
+      // An MP3 of the edits as they are now, from the best audio there is, can be published as it is.
+      const usable = latest?.format === "mp3" && latest.source === source && latest.cutsDigest === digest;
+      if (usable && latest.status === "READY") return json(200, { track: await view(deps, await finishPublication(deps, track, name)) });
+      if (latest?.status === "RUNNING") {
+        if (!usable) return error(409, "An export is running. Publish when it has finished.");
+        return json(202, { track: await view(deps, await deps.tracks.patch(track, { publication: { status: "PENDING", name } })) });
       }
-      return json(202, { track: await view(deps, updated) });
+      return json(202, { track: await view(deps, await startExport(deps, track, "mp3", source, { publication: { status: "PENDING", name } })) });
     }
     case "POST /tracks/{trackId}/proofread": {
       const found = await deps.tracks.get(userId, trackId);

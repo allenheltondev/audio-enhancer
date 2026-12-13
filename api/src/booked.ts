@@ -9,6 +9,8 @@ export interface BlogPost {
   /** YYYY-MM-DD, or null when Booked has none. */
   publishDate: string | null;
   url: string | null;
+  /** Booked's kebab-case slug for the post, when it has one. */
+  slug: string | null;
 }
 
 export interface BlogPostWithText extends BlogPost {
@@ -35,13 +37,14 @@ const MAX_PAGES = 20;
 const PAGE_SIZE = 500;
 
 interface ContentRow {
-  content_id?: unknown; title?: unknown; publish_date?: unknown; canonical_url?: unknown; content_markdown?: unknown;
+  content_id?: unknown; title?: unknown; slug?: unknown; publish_date?: unknown; canonical_url?: unknown; content_markdown?: unknown;
 }
 
 const asPost = (row: ContentRow): BlogPost | undefined => typeof row.content_id === "string" && typeof row.title === "string"
   ? { contentId: row.content_id, title: row.title,
     publishDate: typeof row.publish_date === "string" ? row.publish_date : null,
-    url: typeof row.canonical_url === "string" && /^https?:\/\//.test(row.canonical_url) ? row.canonical_url : null }
+    url: typeof row.canonical_url === "string" && /^https?:\/\//.test(row.canonical_url) ? row.canonical_url : null,
+    slug: typeof row.slug === "string" && /^[a-z0-9][a-z0-9-]{0,199}$/.test(row.slug) ? row.slug : null }
   : undefined;
 
 export function createBookedClient(baseUrl: string, options: { fetch?: typeof fetch; timeoutMs?: number } = {}): Booked {

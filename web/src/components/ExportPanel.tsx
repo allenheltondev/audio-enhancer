@@ -1,11 +1,11 @@
 // Export: render the saved edits to an MP3 or WAV (plus captions when there is a transcript) and download it.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Button, Card, SegmentedControl, Spinner } from "@readysetcloud/ui";
 import type { Cut, ExportFormat, ExportSource, Insert, Track } from "../api/types";
 import type { ExportOptions } from "../api/useTrack";
 import { editsDigest } from "../transcript/cuts";
 import type { SaveState } from "../transcript/useEdits";
-import { CheckIcon, DownloadIcon } from "./icons";
+import { CheckIcon, DownloadIcon, LinkIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 interface Props {
@@ -17,11 +17,14 @@ interface Props {
   pending: boolean;
   error?: string;
   start(options: ExportOptions): void;
+  publish(): void;
+  publishPending: boolean;
+  publishError?: string;
 }
 
 const SOURCE_NAMES: Record<ExportSource, string> = { enhanced: "enhanced", raw: "original" };
 
-export function ExportPanel({ track, cuts, inserts, saveState, pending, error, start }: Props) {
+export function ExportPanel({ track, cuts, inserts, saveState, pending, error, start, publish, publishPending, publishError }: Props) {
   const latest = track.export;
   const enhanced = track.status === "ENHANCED";
   const [format, setFormat] = useState<ExportFormat>(latest?.format ?? "mp3");
@@ -76,8 +79,57 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
           </div>
         </>
       )}
+      {track.publishEnabled && (
+        <Publish track={track} outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== editsDigest(cuts, inserts)}
+          disabled={unsaved || (running && track.publication?.status !== "PENDING")} pending={publishPending} error={publishError} publish={publish} />
+      )}
       {saveState === "failed" && <Alert variant="error">Your latest edits did not save. Retry saving them before exporting.</Alert>}
       {error && <Alert variant="error">{error}</Alert>}
     </Card>
+  );
+}
+
+/** Publish: the edited recording as a public MP3 named after the linked post, in the bucket the site reads from. */
+function Publish({ track, outdated, disabled, pending, error, publish }: {
+  track: Track; outdated: boolean; disabled: boolean; pending: boolean; error?: string; publish(): void;
+}) {
+  const publication = track.publication;
+  const waiting = publication?.status === "PENDING";
+  const done = publication?.status === "DONE";
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const name = track.publishName;
+  return (
+    <div className="publish" role="group" aria-label="Publish">
+      <div className="export-row">
+        <p className="job-state mr-auto">
+          {!track.post ? "Link the blog post this recording narrates to publish it: the file is named after the post."
+            : !name ? "The linked post has no slug to name the file after. Link the post again."
+            : waiting ? <span role="status" className="job-state-working"><Spinner /> <strong>Publishing {publication.name}.</strong> The MP3 is being rendered first.</span>
+            : done ? <><CheckIcon /> <span>Published as <strong>{publication.name}</strong> {formatDate(publication.publishedAt!).replace(/^Just now$/, "just now")}.
+              {outdated && <strong className="text-warning-700"> Your edits have changed since. Publish again to replace it.</strong>}</span></>
+            : <span>Publish the edited recording as a public MP3 named <strong>{name}</strong>.</span>}
+        </p>
+        <Button variant={done && !outdated ? "secondary" : "primary"} loading={pending || waiting} disabled={disabled || !name}
+          title={disabled ? "Waiting for your edits to save or the running export to finish" : undefined} onClick={publish}>
+          {!(pending || waiting) && <UploadIcon />} {done ? "Publish again" : "Publish"}
+        </Button>
+      </div>
+      {done && publication.url && (
+        <div className="publish-url">
+          <LinkIcon />
+          <a href={publication.url} target="_blank" rel="noreferrer">{publication.url}</a>
+          <Button variant="ghost" size="sm" onClick={() => { void navigator.clipboard.writeText(publication.url!).then(() => setCopied(true)); }}>
+            {copied ? "Copied" : "Copy link"}
+          </Button>
+        </div>
+      )}
+      {publication?.status === "FAILED" && <Alert variant="error">{publication.error ?? "Publishing failed."}</Alert>}
+      {error && <Alert variant="error">{error}</Alert>}
+    </div>
   );
 }

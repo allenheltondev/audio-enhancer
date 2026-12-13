@@ -26,9 +26,9 @@ test("booked: lists every page, newest first, forwarding the caller's token; sho
   const booked = createBookedClient("https://api.booked.example/", { fetch: fetcher });
   const posts = await booked.listPosts("Bearer id-token");
   assert.deepEqual(posts, [
-    { contentId: "b", title: "Newest post", publishDate: "2026-11-30", url: "https://blog.example/b" },
-    { contentId: "a", title: "Older post", publishDate: "2026-01-05", url: "https://blog.example/a" },
-    { contentId: "c", title: "Undated", publishDate: null, url: null },
+    { contentId: "b", title: "Newest post", publishDate: "2026-11-30", url: "https://blog.example/b", slug: "b" },
+    { contentId: "a", title: "Older post", publishDate: "2026-01-05", url: "https://blog.example/a", slug: "a" },
+    { contentId: "c", title: "Undated", publishDate: null, url: null, slug: "c" },
   ]);
   assert.equal(requests.length, 3);
   assert.equal(requests[0]!.url.origin + requests[0]!.url.pathname, "https://api.booked.example/content");
@@ -46,7 +46,7 @@ test("booked: paging stops at a cap even if Booked keeps returning a cursor", as
 test("booked: gets one post with its Markdown; a bare token gets the Bearer prefix", async () => {
   const { fetcher, requests } = fakeFetch(() => ok(row("p/1", "A post", "2026-02-02", { content_markdown: "# Hi" })));
   const post = await createBookedClient("https://b.example", { fetch: fetcher }).getPost("raw-token", "p/1");
-  assert.deepEqual(post, { contentId: "p/1", title: "A post", publishDate: "2026-02-02", url: "https://blog.example/p/1", markdown: "# Hi" });
+  assert.deepEqual(post, { contentId: "p/1", title: "A post", publishDate: "2026-02-02", url: "https://blog.example/p/1", slug: null, markdown: "# Hi" });
   assert.equal(requests[0]!.url.pathname, "/content/p%2F1");
   assert.equal(requests[0]!.authorization, "Bearer raw-token");
 });

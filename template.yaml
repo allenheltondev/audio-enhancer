@@ -26,6 +26,16 @@ Parameters:
     Default: us.anthropic.claude-sonnet-5-5
     Description: Inference profile ID of the Claude model in Amazon Bedrock that proofreads transcripts.
     # Renamed from ProofreadModel when its values changed form: a deploy reuses an existing parameter's old value.
+  PublishBucket:
+    Type: String
+    Default: none
+    Description: >-
+      Optional existing S3 bucket that finished narrations are published to, readable by anyone (the Publish button).
+      The bucket must allow public-read object ACLs. "none" turns publishing off.
+  PublishPrefix:
+    Type: String
+    Default: ''
+    Description: Optional folder inside PublishBucket for published narrations, e.g. audio/. Empty puts them at the top.
   BookedApiUrl:
     Type: String
     Default: auto
@@ -40,6 +50,7 @@ Conditions:
   HasHostedZoneId: !Not [!Equals [!Ref HostedZoneId, '']]
   DeployCustomDomain: !And [!Condition HasBaseCustomDomain, !Condition HasHostedZoneId]
   BookedAuto: !Equals [!Ref BookedApiUrl, auto]
+  HasPublishBucket: !Not [!Equals [!Ref PublishBucket, none]]
 
 Globals:
   Function:
@@ -183,6 +194,8 @@ Resources:
           ENHANCEMENT_ENDPOINT: !Sub audio-enhancer-${Environment}
           EXPORT_FUNCTION: !Ref ExportFunction
           PROOFREAD_FUNCTION: !Ref ProofreadFunction
+          PUBLISH_BUCKET: !Ref PublishBucket
+          PUBLISH_PREFIX: !Ref PublishPrefix
           BOOKED_API_URL: !If # called with the caller's own ID token; no IAM involved
             - BookedAuto
             - !If [DeployCustomDomain, !Sub 'https://api.booked.${BaseCustomDomain}', none]
@@ -196,6 +209,13 @@ Resources:
         - LambdaInvokePolicy: { FunctionName: !Ref ExportFunction }
         - LambdaInvokePolicy: { FunctionName: !Ref ProofreadFunction }
         - S3CrudPolicy: { BucketName: !Ref MediaBucket }
+        - !If
+          - HasPublishBucket
+          - Statement: # Publish: copy a finished export into the public bucket with a public-read ACL
+              - Effect: Allow
+                Action: [s3:PutObject, s3:PutObjectAcl]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${PublishBucket}/${PublishPrefix}*'
+          - !Ref AWS::NoValue
         - Statement:
             - Effect: Allow
               Action: sagemaker:InvokeEndpointAsync
@@ -214,6 +234,7 @@ Resources:
         EnhanceTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/enhance' } }
         SaveEdits: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/tracks/{trackId}/edits' } }
         ExportTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/export' } }
+        PublishTrack: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/publish' } }
         Proofread: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/proofread' } }
         RevertProofread: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/proofread' } }
         RevertCorrections: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/proofread/revert' } }

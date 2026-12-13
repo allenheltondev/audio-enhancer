@@ -170,7 +170,7 @@ type Stage = { label: string; tone: StatusBadgeTone; working?: boolean; done?: b
 
 /** The one thing to know about a recording in the list: what is happening, or what it is waiting for. */
 function stageOf(t: TrackSummary): Stage {
-  if (t.status === "FAILED" || t.transcriptStatus === "FAILED" || t.proofreadStatus === "FAILED" || t.exportStatus === "FAILED") {
+  if (t.status === "FAILED" || t.transcriptStatus === "FAILED" || t.proofreadStatus === "FAILED" || t.exportStatus === "FAILED" || t.publishStatus === "FAILED") {
     return { label: "Needs attention", tone: "error" };
   }
   if (t.status === "UPLOADING") return { label: "Upload not finished", tone: "neutral" };
@@ -179,6 +179,8 @@ function stageOf(t: TrackSummary): Stage {
   if (t.proofreadStatus === "RUNNING") return { label: "Proofreading", tone: "warning", working: true };
   if (t.exportStatus === "RUNNING") return { label: "Exporting", tone: "warning", working: true };
   if (t.transcriptStatus !== undefined && t.transcriptStatus !== "READY") return { label: "No transcript yet", tone: "neutral" };
+  if (t.publishStatus === "PENDING") return { label: "Publishing", tone: "warning", working: true };
+  if (t.publishCurrent) return { label: "Published", tone: "success", done: true };
   if (t.exportCurrent) return { label: "Exported", tone: "success", done: true };
   if (t.edited || t.exportStatus === "READY") return { label: "Ready to export", tone: "primary" };
   return { label: "Ready to edit", tone: "neutral" };
@@ -207,8 +209,8 @@ function Totals({ tracks }: { tracks: TrackSummary[] }) {
   const minutes = Math.round(exported.reduce((sum, t) => sum + (t.editedDuration ?? t.duration ?? 0), 0) / 60);
   const items: [string, string | number][] = [
     ["To finish", tracks.length - exported.length],
-    ["Exported", exported.length],
-    ["Narration exported", `${minutes} min`],
+    ["Finished", exported.length],
+    ["Narration finished", `${minutes} min`],
   ];
   return (
     <dl className="track-totals">

@@ -145,12 +145,20 @@ export function createMockApi(): ApiClient {
         captionsUrl: track.transcriptStatus === "READY" ? sampleCaptionsUrl(track.words ?? [], track.cuts, track.inserts) : undefined,
       };
     }
+    if (track.publication?.status === "PENDING" && track.export?.status !== "RUNNING") {
+      track.publication = track.export?.status === "READY" ? published(track) : { ...track.publication, status: "FAILED", error: "The export failed. Trying again often works." };
+    }
     return track;
   }
 
+  const nameOf = (track: MockTrack) => (track.post?.url ? `${new URL(track.post.url).pathname.split("/").filter(Boolean).pop()}.mp3` : undefined);
+  const published = (track: MockTrack) => ({ status: "DONE" as const, name: nameOf(track)!, url: `https://my-public-bucket.s3.amazonaws.com/${nameOf(track)}`,
+    publishedAt: new Date().toISOString(), cutsDigest: track.export!.cutsDigest });
+
   const view = (track: MockTrack): Track => {
     const { enhanceDoneAt: _e, transcribeDoneAt: _t, exportDoneAt: _x, proofreadDoneAt: _p, uploadedUrl: _u, words: _w, ...shown } = track;
-    return { ...shown, cuts: [...shown.cuts], inserts: [...shown.inserts], export: shown.export && { ...shown.export }, post: shown.post && { ...shown.post }, bookedEnabled: true };
+    return { ...shown, cuts: [...shown.cuts], inserts: [...shown.inserts], export: shown.export && { ...shown.export }, post: shown.post && { ...shown.post }, bookedEnabled: true,
+      publishEnabled: true, publishName: nameOf(track), publication: shown.publication && { ...shown.publication } };
   };
 
   const refuses = () => {
@@ -173,6 +181,8 @@ export function createMockApi(): ApiClient {
             duration, editedDuration: duration === undefined ? undefined : Math.max(0, duration - removed + added),
             edited: track.cuts.length + track.inserts.length > 0, exportStatus: track.export?.status,
             exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(track.cuts, track.inserts),
+            publishStatus: track.publication?.status,
+            publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === editsDigest(track.cuts, track.inserts),
           };
         });
       return { tracks: list, bookedEnabled: true };
@@ -257,6 +267,24 @@ export function createMockApi(): ApiClient {
       const script = markdownToScript(POST_MARKDOWN[track.post.contentId] ?? "");
       return { transcriptRevision: track.transcriptRevision, contentId: track.post.contentId, wordCount: track.words.length,
         words: findOffScript(track.words, script) };
+    },
+    async publish(trackId) {
+      await wait(300);
+      const track = find(trackId);
+      if (track.publication?.status === "PENDING") return view(track);
+      if (!track.post) throw new ApiError(409, "Link the blog post this recording narrates first: the published file is named after it.");
+      const name = nameOf(track);
+      if (!name) throw new ApiError(409, "The linked post has no slug to name the file after. Link the post again.");
+      const source = track.status === "ENHANCED" ? "enhanced" as const : "raw" as const;
+      const digest = editsDigest(track.cuts, track.inserts);
+      if (track.export?.status === "READY" && track.export.format === "mp3" && track.export.source === source && track.export.cutsDigest === digest) {
+        track.publication = published(track);
+        return view(track);
+      }
+      track.export = { status: "RUNNING", format: "mp3", source, startedAt: new Date().toISOString(), cutsDigest: digest };
+      track.exportDoneAt = Date.now() + EXPORT_MS;
+      track.publication = { status: "PENDING", name };
+      return view(track);
     },
     async startExport(trackId, { format, source }) {
       await wait(300);

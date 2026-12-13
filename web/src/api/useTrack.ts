@@ -4,13 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiClient, ExportFormat, ExportSource, Track, Transcript } from "./types";
 
 const POLL_MS = 4000;
-export type Action = "enhance" | "transcribe" | "export" | "proofread" | "revertProofread";
+export type Action = "enhance" | "transcribe" | "export" | "publish" | "proofread" | "revertProofread";
 export interface ExportOptions { format: ExportFormat; source?: ExportSource }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 export const isBusy = (track: Track | undefined) =>
   track?.status === "ENHANCING" || track?.transcriptStatus === "TRANSCRIBING" || track?.export?.status === "RUNNING"
-  || track?.proofreadStatus === "RUNNING";
+  || track?.proofreadStatus === "RUNNING" || track?.publication?.status === "PENDING";
 
 export function useTrack(api: ApiClient, trackId: string) {
   const [track, setTrack] = useState<Track>();
@@ -46,6 +46,7 @@ export function useTrack(api: ApiClient, trackId: string) {
         : action === "transcribe" ? api.transcribe(trackId)
         : action === "proofread" ? api.proofread(trackId)
         : action === "revertProofread" ? api.revertProofread(trackId)
+        : action === "publish" ? api.publish(trackId)
         : api.startExport(trackId, options ?? { format: "mp3" })));
     } catch (error) {
       setActionError((e) => ({ ...e, [action]: message(error) }));

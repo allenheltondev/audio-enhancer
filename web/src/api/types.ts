@@ -26,6 +26,21 @@ export interface TrackSummary extends TrackBase {
   exportStatus?: "RUNNING" | "READY" | "FAILED";
   /** Whether the latest export has the edits as they are now. */
   exportCurrent?: boolean;
+  publishStatus?: Publication["status"];
+  /** Whether the published file has the edits as they are now. */
+  publishCurrent?: boolean;
+}
+
+/** Publishing the finished narration to the public bucket, named after the linked post. */
+export interface Publication {
+  /** PENDING: the MP3 is being rendered; it is published when that finishes. */
+  status: "PENDING" | "DONE" | "FAILED";
+  name: string;
+  url?: string;
+  publishedAt?: string;
+  /** editsDigest of the edits in the published file. */
+  cutsDigest?: string;
+  error?: string;
 }
 
 export interface Track extends TrackBase {
@@ -55,6 +70,11 @@ export interface Track extends TrackBase {
   bookedEnabled?: boolean;
   /** The blog post this recording narrates; proofreading checks the transcript against its text. */
   post?: LinkedPost;
+  /** Whether the API has a public bucket to publish finished narrations to. */
+  publishEnabled?: boolean;
+  /** What the published file would be called (the linked post's slug, as MP3), when a post can name it. */
+  publishName?: string;
+  publication?: Publication;
 }
 
 export interface LinkedPost {
@@ -149,6 +169,8 @@ export interface ApiClient {
   /** Creates the track and uploads the file, reporting progress as a 0-1 fraction. With a post id, the track starts linked to that post. */
   uploadTrack(file: File, onProgress: (fraction: number) => void, contentId?: string): Promise<Track>;
   enhance(trackId: string): Promise<Track>;
+  /** Publishes the edited recording as a public MP3 named after the linked post, rendering it first when needed. */
+  publish(trackId: string): Promise<Track>;
   transcribe(trackId: string): Promise<Track>;
   getTranscript(track: Track): Promise<Transcript>;
   /** Replaces the track's edits (cuts and inserts). */

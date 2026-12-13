@@ -170,6 +170,9 @@
   .w.focus { background: rgb(var(--secondary-100)); box-shadow: 0 0 0 1px rgb(var(--secondary-300)); }
   .w.focus.active { background: rgb(var(--primary-100)); }
 
+  .track-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  .suggestions-cleanup { display: flex; flex-wrap: wrap; gap: 0.375rem; padding-bottom: 0.5rem; border-bottom: 1px solid rgb(var(--border)); }
+
   /* ---------- Suggested edits (side panel) ---------- */
   .track-page.track-page-wide { max-width: 78rem; }
   .edit-layout { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; gap: 2rem; align-items: start; }

@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { Button, Spinner } from "@readysetcloud/ui";
 import type { Word } from "../api/types";
 import { CheckIcon, ScissorsIcon } from "../components/icons";
+import { LONG_PAUSE, LONG_PAUSE_TARGET } from "./cuts";
 import { KIND_LABEL, isCut, quote, type SuggestedEdit } from "./suggestions";
 import { formatTime } from "./timeline";
 
@@ -14,6 +15,8 @@ interface Props {
   deleted: ReadonlySet<number>;
   /** Proofreading is still running, so suggestions are on their way. */
   working: boolean;
+  /** Whether a proofreading run has finished for these words. */
+  proofread: boolean;
   skippedCount: number;
   selected?: string;
   select(id: string): void;
@@ -24,9 +27,14 @@ interface Props {
   unskipAll(): void;
   /** Plays from just before the suggestion, so the result of cutting (or not) can be heard. */
   play(edit: SuggestedEdit): void;
+  /** Standalone filler words (um, uh) not deleted yet, and pauses not shortened yet. */
+  fillers: number;
+  removeFillers(): void;
+  longPauses: number;
+  shortenPauses(): void;
 }
 
-export function SuggestionsPanel({ words, edits, deleted, working, skippedCount, selected, select, cut, restore, skip, cutAll, unskipAll, play }: Props) {
+export function SuggestionsPanel({ words, edits, deleted, working, proofread, skippedCount, selected, select, cut, restore, skip, cutAll, unskipAll, play, fillers, removeFillers, longPauses, shortenPauses }: Props) {
   const list = useRef<HTMLOListElement>(null);
   const open = edits.filter((edit) => !isCut(edit, deleted));
   const index = edits.findIndex((edit) => edit.id === selected);
@@ -78,9 +86,23 @@ export function SuggestionsPanel({ words, edits, deleted, working, skippedCount,
         <h2 className="card-title">Suggested edits{open.length > 0 && <span className="suggestions-count">{open.length}</span>}</h2>
         {open.length > 1 && <Button variant="secondary" size="sm" onClick={() => cutAll(open)}><ScissorsIcon /> Cut all</Button>}
       </div>
+      {(fillers > 0 || longPauses > 0) && (
+        <div className="suggestions-cleanup" role="group" aria-label="Clean up">
+          {fillers > 0 && (
+            <Button variant="secondary" size="sm" onClick={removeFillers} title="Delete standalone um, uh, er, ah, hmm and mm">
+              <ScissorsIcon /> Remove {fillers} filler word{fillers > 1 ? "s" : ""}
+            </Button>
+          )}
+          {longPauses > 0 && (
+            <Button variant="secondary" size="sm" onClick={shortenPauses} title={`Trim every pause longer than ${LONG_PAUSE}s to ${LONG_PAUSE_TARGET}s`}>
+              Shorten {longPauses} long pause{longPauses > 1 ? "s" : ""}
+            </Button>
+          )}
+        </div>
+      )}
       {edits.length > 0 && <p className="suggestions-keys"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> cut · <kbd>S</kbd> skip · <kbd>P</kbd> play</p>}
       {working && <p className="suggestions-note" role="status"><Spinner /> Looking for false starts and retakes…</p>}
-      {!working && edits.length === 0 && <p className="suggestions-note">{skippedCount ? "Nothing left to review." : "No suggested edits for this recording."}</p>}
+      {!working && edits.length === 0 && <p className="suggestions-note">{skippedCount ? "Nothing left to review." : proofread ? "No suggested cuts for this recording." : "Suggested cuts appear here after proofreading."}</p>}
       {!working && edits.length > 0 && open.length === 0 && <p className="suggestions-note suggestions-done"><CheckIcon size={14} /> All reviewed.</p>}
       <ol className="suggestions-list" ref={list} onKeyDown={onKeyDown}>
         {edits.map((edit) => {

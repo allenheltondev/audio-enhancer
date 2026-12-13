@@ -4,7 +4,7 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
-import { LONG_PAUSE_TARGET, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
+import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
 import { TranscriptView } from "../transcript/TranscriptView";
@@ -16,7 +16,7 @@ import { useSuggestions } from "../transcript/useSuggestions";
 import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { PostLink } from "./PostLink";
-import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon } from "./icons";
+import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
@@ -33,7 +33,6 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const longPauses = useMemo(() => (words ? findLongPauses(words, edits.state) : []), [words, edits.state]);
   const offScript = useOffScript(api, track, words);
   const offScriptSet = useMemo(() => new Set(offScript.flagged), [offScript.flagged]);
-  const remainingOffScript = offScript.flagged.filter((i) => !edits.deleted.has(i));
   const suggestions = useSuggestions(api, track, words, offScript.flagged);
   const [selectedId, setSelectedId] = useState<string>();
   const selectedEdit = suggestions.edits.find((edit) => edit.id === selectedId);
@@ -50,7 +49,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
     if (edit) document.querySelector(`.transcript [data-i="${edit.first}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [suggestions.edits]);
   const proofreading = track?.transcriptStatus === "READY" && track.proofreadStatus === "RUNNING";
-  const showSuggestions = !!words?.length && (proofreading || track?.proofreadStatus === "DONE" || suggestions.edits.length > 0);
+  const showSuggestions = !!words?.length;
   const [notice, setNotice] = useState<string>();
   const [timelineOpen, toggleTimeline] = useTimelineOpen();
   /** Bumped when the timeline moves the playhead, so the transcript scrolls to the active word. */
@@ -106,8 +105,19 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
             <Skeleton width="60%" height="2.25rem" />
           ) : (
             <>
-              <h1 className="page-title track-title">{track.filename}</h1>
-              <p className="mt-1 text-sm text-muted-foreground">Uploaded {formatDate(track.createdAt).replace(/^Just now$/, "just now")}</p>
+              <div className="track-head">
+                <div className="min-w-0">
+                  <h1 className="page-title track-title">{track.post?.title ?? track.filename}</h1>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {track.post ? `${track.filename} · ` : ""}Uploaded {formatDate(track.createdAt).replace(/^Just now$/, "just now")}
+                  </p>
+                </div>
+                {track.publishEnabled && track.rawUrl && (
+                  <PublishButton track={track} pending={!!pending.publish} unsaved={edits.saveState === "saving" || edits.saveState === "failed"}
+                    outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== editsDigest(edits.cuts, edits.inserts)}
+                    publish={() => { setPanel("export"); void run("publish"); }} open={(which) => setPanel(which)} />
+                )}
+              </div>
 
               <StatusStrip track={track} open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
               {openPanel === "sound" && (
@@ -141,25 +151,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                      <div className="edit-main">
                       <EditBar canUndo={edits.canUndo} canRedo={edits.canRedo}
                         undo={() => { setNotice(undefined); undo(); }} redo={() => { setNotice(undefined); redo(); }}
-                        fillers={remainingFillers.length} notice={notice}
-                        removeFillers={() => {
-                          if (edits.remove(remainingFillers)) {
-                            setNotice(`Removed ${remainingFillers.length} filler word${remainingFillers.length > 1 ? "s" : ""}.`);
-                          }
-                        }}
-                        longPauses={longPauses.length}
-                        shortenPauses={() => {
-                          if (edits.setPauses(longPauses, LONG_PAUSE_TARGET)) {
-                            setNotice(`Shortened ${longPauses.length} pause${longPauses.length > 1 ? "s" : ""} to ${LONG_PAUSE_TARGET}s.`);
-                          }
-                        }}
-                        offScript={offScript.checked ? remainingOffScript.length : undefined}
-                        cutOffScript={() => {
-                          if (edits.remove(remainingOffScript)) {
-                            setNotice(`Cut ${remainingOffScript.length} off-script word${remainingOffScript.length > 1 ? "s" : ""}.`);
-                          }
-                        }}
-                        dismissOffScript={() => { offScript.dismiss(); setNotice("Off-script highlights dismissed."); }}
+                        notice={notice}
                         saveState={edits.saveState} retrySave={edits.retrySave} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus}
@@ -175,6 +167,15 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                      </div>
                      {showSuggestions && (
                        <SuggestionsPanel words={words} edits={suggestions.edits} deleted={edits.deleted} skippedCount={suggestions.skippedCount}
+                         proofread={track.proofreadStatus === "DONE"}
+                         fillers={remainingFillers.length}
+                         removeFillers={() => {
+                           if (edits.remove(remainingFillers)) setNotice(`Removed ${remainingFillers.length} filler word${remainingFillers.length > 1 ? "s" : ""}.`);
+                         }}
+                         longPauses={longPauses.length}
+                         shortenPauses={() => {
+                           if (edits.setPauses(longPauses, LONG_PAUSE_TARGET)) setNotice(`Shortened ${longPauses.length} pause${longPauses.length > 1 ? "s" : ""} to ${LONG_PAUSE_TARGET}s.`);
+                         }}
                          working={proofreading || (track.proofreadStatus === "DONE" && !suggestions.loaded)}
                          selected={selectedId} select={selectSuggestion}
                          cut={(edit: SuggestedEdit) => { setNotice(undefined); edits.remove(wordsOf(edit)); }}
@@ -235,7 +236,29 @@ function needsAttention(track: Track): Panel | undefined {
   if (track.status === "FAILED" || track.status === "UPLOADING") return "sound";
   if (track.transcriptStatus === "FAILED" || track.transcriptStatus === "NONE") return "transcript";
   if (track.transcriptStatus === "READY" && track.proofreadStatus === "FAILED") return "transcript";
+  if (track.publication?.status === "FAILED" || track.export?.status === "FAILED") return "export";
   return undefined;
+}
+
+/** The last step of a session, always in reach: publishes, or leads to what is missing before it can. */
+function PublishButton({ track, pending, unsaved, outdated, publish, open }: {
+  track: Track; pending: boolean; unsaved: boolean; outdated: boolean; publish(): void; open(panel: Panel): void;
+}) {
+  const state = track.publication?.status;
+  if (!track.post || !track.publishName) {
+    return <Button variant="secondary" onClick={() => open("post")} title="The published file is named after the post"><LinkIcon /> Link a post to publish</Button>;
+  }
+  if (state === "DONE" && !outdated) {
+    return <Button variant="secondary" onClick={() => open("export")} title={`Published as ${track.publication!.name}`}><CheckIcon /> Published</Button>;
+  }
+  const busy = pending || state === "PENDING";
+  const blocked = unsaved || track.status === "ENHANCING" || (track.export?.status === "RUNNING" && state !== "PENDING");
+  return (
+    <Button loading={busy} disabled={blocked} onClick={publish}
+      title={track.status === "ENHANCING" ? "Enhancement is still running" : blocked ? "Waiting for your edits to save or the running export to finish" : `Publish as ${track.publishName}`}>
+      {!busy && <UploadIcon />} {state === "PENDING" ? "Publishing" : state === "DONE" ? "Publish again" : "Publish"}
+    </Button>
+  );
 }
 
 type Tone = "working" | "done" | "error" | "idle";

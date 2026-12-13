@@ -88,7 +88,7 @@ jobs:
               "BaseCustomDomain=${{ vars.BASE_CUSTOM_DOMAIN }}" \
               "HostedZoneId=${{ vars.HOSTED_ZONE_ID }}" \
               "PublishBucket=${{ vars.PUBLISH_BUCKET || 'none' }}" \
-              "PublishPrefix=${{ vars.PUBLISH_PREFIX }}"
+              "PublishPrefix=${{ vars.PUBLISH_PREFIX || 'none' }}"
 
       - name: Diagnose failed deploy
         if: ${{ failure() }}

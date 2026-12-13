@@ -34,8 +34,8 @@ Parameters:
       The bucket must allow public-read object ACLs. "none" turns publishing off.
   PublishPrefix:
     Type: String
-    Default: ''
-    Description: Optional folder inside PublishBucket for published narrations, e.g. audio/. Empty puts them at the top.
+    Default: none
+    Description: Optional folder inside PublishBucket for published narrations, e.g. audio/. "none" puts them at the top.
   BookedApiUrl:
     Type: String
     Default: auto
@@ -51,6 +51,7 @@ Conditions:
   DeployCustomDomain: !And [!Condition HasBaseCustomDomain, !Condition HasHostedZoneId]
   BookedAuto: !Equals [!Ref BookedApiUrl, auto]
   HasPublishBucket: !Not [!Equals [!Ref PublishBucket, none]]
+  HasPublishPrefix: !Not [!Equals [!Ref PublishPrefix, none]]
 
 Globals:
   Function:
@@ -214,7 +215,10 @@ Resources:
           - Statement: # Publish: copy a finished export into the public bucket with a public-read ACL
               - Effect: Allow
                 Action: [s3:PutObject, s3:PutObjectAcl]
-                Resource: !Sub 'arn:${AWS::Partition}:s3:::${PublishBucket}/${PublishPrefix}*'
+                Resource: !If
+                  - HasPublishPrefix
+                  - !Sub 'arn:${AWS::Partition}:s3:::${PublishBucket}/${PublishPrefix}*'
+                  - !Sub 'arn:${AWS::Partition}:s3:::${PublishBucket}/*'
           - !Ref AWS::NoValue
         - Statement:
             - Effect: Allow

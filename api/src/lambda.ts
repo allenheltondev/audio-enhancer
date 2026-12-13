@@ -25,7 +25,7 @@ const PROOFREAD_FUNCTION = required("PROOFREAD_FUNCTION");
 const BOOKED_API_URL = /^https?:\/\//.test(process.env.BOOKED_API_URL ?? "") ? process.env.BOOKED_API_URL! : "";
 /** The public bucket finished narrations are published to ("none" or empty turns publishing off), and an optional folder in it. */
 const PUBLISH_BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(process.env.PUBLISH_BUCKET ?? "") && process.env.PUBLISH_BUCKET !== "none" ? process.env.PUBLISH_BUCKET! : "";
-const PUBLISH_PREFIX = (process.env.PUBLISH_PREFIX ?? "").replace(/^\/+/, "").replace(/([^/])$/, "$1/");
+const PUBLISH_PREFIX = (process.env.PUBLISH_PREFIX === "none" ? "" : process.env.PUBLISH_PREFIX ?? "").replace(/^\/+/, "").replace(/([^/])$/, "$1/");
 const MAX_UPLOAD_BYTES = 1024 ** 3; // SageMaker async inference accepts payloads up to 1 GB
 const URL_SECONDS = 900;
 

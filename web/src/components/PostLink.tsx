@@ -92,10 +92,10 @@ export function PostPicker({ api, current, heading = "Link a blog post", onClose
   const [linkError, setLinkError] = useState<string>();
 
   useEffect(() => {
-    let cancelled = false;
+    let canceled = false;
     setLoadError(undefined);
-    api.listPosts().then((list) => { if (!cancelled) setPosts(list); }).catch((e: unknown) => { if (!cancelled) setLoadError(message(e)); });
-    return () => { cancelled = true; };
+    api.listPosts().then((list) => { if (!canceled) setPosts(list); }).catch((e: unknown) => { if (!canceled) setLoadError(message(e)); });
+    return () => { canceled = true; };
   }, [api, attempt]);
 
   const shown = useMemo(() => {

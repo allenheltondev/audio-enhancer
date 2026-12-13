@@ -147,7 +147,7 @@ export interface OffScript {
   words: number[];
 }
 
-/** One recognised word. Times are in seconds; punctuation is attached to the text. */
+/** One recognized word. Times are in seconds; punctuation is attached to the text. */
 export interface Word {
   text: string;
   start: number;

@@ -26,11 +26,11 @@ export function useSuggestions(api: ApiClient, track: Track | undefined, words: 
   useEffect(() => {
     setLoaded(undefined);
     if (!trackId || !done) return;
-    let cancelled = false;
+    let canceled = false;
     // A failure only means no model suggestions: the panel still lists off-script runs.
-    api.getSuggestions(trackId).then((r) => { if (!cancelled) setLoaded({ revision: r.transcriptRevision, suggestions: r.suggestions }); })
-      .catch(() => { if (!cancelled) setLoaded({ revision: revision ?? 0, suggestions: [] }); });
-    return () => { cancelled = true; };
+    api.getSuggestions(trackId).then((r) => { if (!canceled) setLoaded({ revision: r.transcriptRevision, suggestions: r.suggestions }); })
+      .catch(() => { if (!canceled) setLoaded({ revision: revision ?? 0, suggestions: [] }); });
+    return () => { canceled = true; };
   }, [api, trackId, revision, done]);
 
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());

@@ -6,7 +6,7 @@
 // never stored separately.
 //
 // Pauses: a gap of PAUSE_MIN or more between two words is a pause. Shortening one is a cut lying
-// inside the gap, centred, so what is left of the silence is split evenly before and after it (the
+// inside the gap, centered, so what is left of the silence is split evenly before and after it (the
 // tail of the word before and the breath before the next word both survive). Deleting the word
 // before a pause already cuts the pause (a deleted run is cut up to the next kept word), so a pause
 // edit there is dropped, never counted twice.
@@ -14,7 +14,7 @@
 // Manual cuts (made on the timeline) are any range of the original audio: a cough, a breath, half a
 // word. They are saved in the same cut list. On load each cut is recognized by its shape
 // (classifyCuts): exactly what a deleted run of words makes is read as deleted words, exactly the
-// centred cut of a shortened pause is read as that pause edit, and anything else is a manual cut.
+// centered cut of a shortened pause is read as that pause edit, and anything else is a manual cut.
 // Overlapping cuts merge into one manual cut; words wholly inside any cut show as deleted.
 // Restoring a word takes its span out of a manual cut, so it plays again and the rest stays cut.
 //
@@ -217,7 +217,7 @@ const ms = (x: number) => Math.round(x * 1000) / 1000;
 /** Two saved times that mean the same point: both went through millisecond rounding. */
 const near = (a: number, b: number) => Math.abs(a - b) <= 0.0015;
 
-/** The cut that shortens the gap [start, end) to `keep` seconds: centred, rounded to milliseconds. */
+/** The cut that shortens the gap [start, end) to `keep` seconds: centered, rounded to milliseconds. */
 export function pauseCut(start: number, end: number, keep: number): Cut | undefined {
   const cut = { start: ms(start + keep / 2), end: ms(end - keep / 2) };
   return cut.end > cut.start ? cut : undefined;
@@ -301,7 +301,7 @@ export type CutInfo = Cut & (
 /**
  * What each saved cut is. One that runs exactly from a word's start to the start of the word after
  * the last word it contains (or that word's end, at the end of the transcript) is a deleted run of
- * words; one with no word in it that is exactly the centred cut a shortened pause makes is that pause
+ * words; one with no word in it that is exactly the centered cut a shortened pause makes is that pause
  * edit; anything else is a manual cut. Cuts must be sorted and non-overlapping.
  */
 export function classifyCuts(words: readonly Word[], cuts: readonly Cut[]): CutInfo[] {

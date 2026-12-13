@@ -21,7 +21,7 @@ import type { Word } from "../api/types";
 import { Button, Spinner } from "@readysetcloud/ui";
 import { AlertIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
 import { INSERT_DEFAULT, INSERT_MAX, INSERT_MIN, PAUSE_KEEP_MIN, PAUSE_SHORT, findPauses, type EditState, type Pause } from "./cuts";
-import { findWordIndex, formatTime, groupParagraphs, isLowConfidence, speakerLabels, type Paragraph } from "./timeline";
+import { findWordIndex, formatTime, groupParagraphs, speakerLabels, type Paragraph } from "./timeline";
 
 interface Props {
   words: readonly Word[];
@@ -50,6 +50,8 @@ interface Props {
   suggested?: ReadonlySet<number>;
   /** The suggested edit selected in the side panel, as a word range (inclusive). */
   focus?: { first: number; last: number };
+  /** One voice reading (a narration of a post): speakers are neither labeled nor used to break paragraphs. */
+  solo?: boolean;
 }
 
 /** The open pause editor: which marker. */
@@ -62,14 +64,18 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
   const deleted = state.deleted;
-  const paragraphs = useMemo(() => groupParagraphs(words), [words]);
+  const paragraphs = useMemo(() => groupParagraphs(words, { bySpeaker: !solo }), [words, solo]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
   const [editor, setEditor] = useState<Marker>();
   // New words may put another word at this index.
   useEffect(() => { setEditor(undefined); }, [words]);
-  const labels = useMemo(() => speakerLabels(words), [words]);
+  // "Speaker 1" on its own says nothing, so labels show only when there is more than one voice.
+  const labels = useMemo(() => {
+    const all = speakerLabels(words);
+    return solo || all.size < 2 ? new Map<string, string>() : all;
+  }, [words, solo]);
   const container = useRef<HTMLDivElement>(null);
   const { detached, follow, resume } = useFollowScroll(container, activeIndex, playing);
   // Seeking from the timeline brings the transcript to the active word.
@@ -243,12 +249,14 @@ const ParagraphView = memo(function ParagraphView({ paragraph, words, state, pau
     const cut = deleted.has(i);
     const fixed = word.original !== undefined;
     const off = !cut && offScript.has(i);
+    // Off-script words and words under an open suggestion are both cut candidates, and look the same.
+    const flagged = off || (!cut && suggested.has(i));
     const part = !cut && partly.has(i);
-    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " corrected" : isLowConfidence(word) ? " unsure" : ""}${cut ? " cut" : ""}${part ? " part-cut" : ""}${off ? " offscript" : ""}${!cut && !off && suggested.has(i) ? " suggested" : ""}${focusFirst >= 0 && i >= focusFirst && i <= focusLast ? " focus" : ""}`;
+    const className = `w${i === activeIndex && !cut ? " active" : ""}${fixed ? " corrected" : ""}${cut ? " cut" : ""}${part ? " part-cut" : ""}${flagged ? " suggested" : ""}${focusFirst >= 0 && i >= focusFirst && i <= focusLast ? " focus" : ""}`;
     const title = cut ? "Deleted. Click to restore."
       : part ? "Partly cut on the timeline"
-      : off ? "Off-script: not in the blog post"
-      : !fixed && isLowConfidence(word) ? "Low confidence" : undefined;
+      : off ? "Not in the blog post"
+      : flagged ? "Suggested cut" : undefined;
     spans.push(
       <span key={i} data-i={i} className={className} title={title} tabIndex={fixed ? 0 : undefined}
         aria-describedby={tip?.index === i ? "correction-tip" : undefined}>{word.text}</span>,
@@ -579,7 +587,7 @@ function selectWords(root: HTMLElement, first: number, last: number) {
   selection.setBaseAndExtent(from, 0, to, to.length);
 }
 
-/** Where the floating toolbar goes: centred above the first selected word, within the transcript. */
+/** Where the floating toolbar goes: centered above the first selected word, within the transcript. */
 function toolbarPosition(root: HTMLElement, first: number): { top: number; left: number } | undefined {
   const rect = root.querySelector(`.w[data-i="${first}"]`)?.getBoundingClientRect();
   if (!rect) return undefined;

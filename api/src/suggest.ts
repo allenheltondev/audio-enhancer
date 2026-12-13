@@ -35,7 +35,7 @@ export const SUGGEST_INSTRUCTIONS = `You help edit a spoken recording, usually s
 Suggest a cut for:
 - false_start: the speaker begins a sentence or phrase, breaks off, and starts it again. Cut the abandoned beginning, up to where the restart begins.
 - retake: the speaker says a sentence or passage, then says it again (often after a mistake, or to get a better read). Keep the last complete take and cut the earlier ones in full.
-- stumble: a word said twice by accident ("the the"), a stutter, or a misspoken word that is corrected straight away. Cut the wrong part and keep the correction.
+- stumble: a word said twice by accident ("the the"), a stutter, or a misspoken word that is corrected right away. Cut the wrong part and keep the correction.
 - aside: something not meant for the listener, such as "sorry", "hold on", "let me start that again", a comment about the recording itself, or talking to someone else in the room.
 - filler: a filler phrase that adds nothing, such as "you know", "I mean", "sort of" or "kind of" used as padding. Single sounds like "um" and "uh" are removed by another tool, so leave those out unless they sit inside a stretch you are cutting anyway.
 
@@ -43,7 +43,7 @@ How to choose the range:
 - The test for every suggestion: with words first..last removed, the text around the cut must read as one natural, complete sentence, with nothing the speaker meant to say missing and nothing said twice.
 - Cut the earlier, flawed attempt and keep the later, good one. If the later take is the broken one, cut that one instead.
 - Make each range as small as it can be while passing that test, and give one suggestion per problem. Ranges must not overlap.
-- Only suggest words from the numbered list. The text before and after it is there so you can recognise a retake or a sentence that crosses the edge; a problem that lies wholly in that context is not yours to report.
+- Only suggest words from the numbered list. The text before and after it is there so you can recognize a retake or a sentence that crosses the edge; a problem that lies wholly in that context is not yours to report.
 
 Be selective. Deliberate repetition for emphasis, a natural pause, a conversational turn of phrase, or a sentence you would simply have written differently are not mistakes: this is the speaker's voice and it stays. When you are not sure something is a mistake, leave it out. A clean passage should get no suggestions at all, and an empty list is a good answer.
 

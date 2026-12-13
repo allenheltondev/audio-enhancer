@@ -40,7 +40,7 @@ describe("manual cuts", () => {
   it("round-trip through save and reload, inside a word, in a gap, across words", () => {
     const cases: Cut[][] = [
       [{ start: 0.1, end: 0.25 }], // inside a word (a split word)
-      [{ start: 1.1, end: 1.3 }], // a cough in a pause, not centred
+      [{ start: 1.1, end: 1.3 }], // a cough in a pause, not centered
       [{ start: 0.2, end: 3.0 }], // from inside a to inside c
       [{ start: 0.6, end: 1.05 }], // all of b, but not a deletion's shape
       [{ start: 4.85, end: 5 }], // after the last word

@@ -19,11 +19,11 @@ export function useOffScript(api: ApiClient, track: Track | undefined, words: re
     setResult(undefined);
     setError(undefined);
     if (!trackId || !contentId || !ready) return;
-    let cancelled = false;
+    let canceled = false;
     api.getOffScript(trackId)
-      .then((r) => { if (!cancelled) setResult(r); })
-      .catch((e: unknown) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
-    return () => { cancelled = true; };
+      .then((r) => { if (!canceled) setResult(r); })
+      .catch((e: unknown) => { if (!canceled) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { canceled = true; };
   }, [api, trackId, contentId, revision, ready]);
 
   // Only a result for the words on screen counts (a newer revision may still be loading).

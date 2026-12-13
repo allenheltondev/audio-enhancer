@@ -10,7 +10,7 @@ const MAX_LINE = 42;
 const MAX_CUE_SECONDS = 7;
 /** A silence at least this long (on the edited timeline) starts a new cue. */
 const PAUSE_SECONDS = 1;
-/** Very short cues are held a little longer when the next one does not start straight away. */
+/** Very short cues are held a little longer when the next one does not start right away. */
 const MIN_CUE_SECONDS = 0.7;
 
 interface Timed { text: string; start: number; end: number; speaker?: string }

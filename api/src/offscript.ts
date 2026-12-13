@@ -231,7 +231,7 @@ function align(a: readonly string[], b: readonly string[], t0: number, t1: numbe
   for (let k = 0; k < pairs.length;) {
     let end = k + 1; // a run of consecutive matches on both sides
     while (end < pairs.length && pairs[end]![0] === pairs[end - 1]![0] - 1 && pairs[end]![1] === pairs[end - 1]![1] - 1) end++;
-    // pairs run backwards: pairs[k] is the run's last match, pairs[end - 1] its first. A run that ends
+    // pairs run backward: pairs[k] is the run's last match, pairs[end - 1] its first. A run that ends
     // just before the next anchor, or starts just after the previous one, continues that anchor's match.
     const continues = (pairs[k]![0] === t1 - 1 && pairs[k]![1] === s1 - 1) || (pairs[end - 1]![0] === t0 && pairs[end - 1]![1] === s0);
     if (tight || continues || end - k >= NGRAM) for (let r = k; r < end; r++) matched[pairs[r]![0]] = pairs[r]![1];

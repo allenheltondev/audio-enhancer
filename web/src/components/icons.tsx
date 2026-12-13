@@ -1,4 +1,4 @@
-// Small inline icons; they take the current text colour.
+// Small inline icons; they take the current text color.
 type Props = { size?: number };
 const svg = (size: number) => ({
   width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",

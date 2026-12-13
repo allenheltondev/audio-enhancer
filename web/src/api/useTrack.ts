@@ -84,12 +84,12 @@ export function useTranscript(api: ApiClient, track: Track | undefined, refreshT
 
   useEffect(() => {
     if (!ready) { setTranscript(undefined); return; }
-    let cancelled = false;
+    let canceled = false;
     setError(undefined);
     api.getTranscript(trackRef.current!)
-      .then((t) => { if (!cancelled) setTranscript(t); })
-      .catch((e: unknown) => { if (!cancelled) setError(message(e)); });
-    return () => { cancelled = true; };
+      .then((t) => { if (!canceled) setTranscript(t); })
+      .catch((e: unknown) => { if (!canceled) setError(message(e)); });
+    return () => { canceled = true; };
   }, [api, ready, revision, attempt]);
 
   // The URL may have expired: get a fresh one, then try again.

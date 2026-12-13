@@ -71,7 +71,7 @@ writeFileSync(clean, Buffer.from(pcm.buffer));
 const input = ["-f", "s16le", "-ar", String(RATE), "-ac", "1", "-i", clean];
 const mp3 = ["-ac", "1", "-ar", String(RATE), "-codec:a", "libmp3lame", "-b:a", "48k"];
 
-// "Enhanced": the clean synthesis, gently EQ'd and levelled.
+// "Enhanced": the clean synthesis, gently EQ'd and leveled.
 ff([...input, "-af", "highpass=f=70,equalizer=f=3000:t=q:w=1:g=3,loudnorm=I=-18", ...mp3, join(OUT, "sample-enhanced.mp3")]);
 // "Original": quieter, roomy, with hiss and mains hum on top.
 ff([...input,

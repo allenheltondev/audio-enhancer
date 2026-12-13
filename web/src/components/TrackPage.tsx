@@ -15,6 +15,7 @@ import { SuggestionsPanel } from "../transcript/SuggestionsPanel";
 import { useSuggestions } from "../transcript/useSuggestions";
 import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
+import { nextStep, type NextStep, type NextTarget } from "./nextStep";
 import { PostLink } from "./PostLink";
 import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
@@ -49,6 +50,12 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
     if (edit) document.querySelector(`.transcript [data-i="${edit.first}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [suggestions.edits]);
   const proofreading = track?.transcriptStatus === "READY" && track.proofreadStatus === "RUNNING";
+  const openSuggestions = suggestions.edits.filter((edit) => !isCut(edit, edits.deleted));
+  const currentDigest = editsDigest(edits.cuts, edits.inserts);
+  /** Whether the edits moved on from what was published, or exported where publishing is off. */
+  const outdated = track?.publishEnabled
+    ? !!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest
+    : !!track?.export && track.export.cutsDigest !== currentDigest;
   const showSuggestions = !!words?.length;
   const [notice, setNotice] = useState<string>();
   const [timelineOpen, toggleTimeline] = useTimelineOpen();
@@ -94,6 +101,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
     return () => window.removeEventListener("keydown", onKey);
   }, [player.toggle, undo, redo]);
 
+  const publish = () => { setPanel("export"); void run("publish"); };
+
   return (
     <>
       <main>
@@ -114,12 +123,26 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 </div>
                 {track.publishEnabled && track.rawUrl && (
                   <PublishButton track={track} pending={!!pending.publish} unsaved={edits.saveState === "saving" || edits.saveState === "failed"}
-                    outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== editsDigest(edits.cuts, edits.inserts)}
-                    publish={() => { setPanel("export"); void run("publish"); }} open={(which) => setPanel(which)} />
+                    outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest}
+                    publish={publish} open={(which) => setPanel(which)} />
                 )}
               </div>
 
               <StatusStrip track={track} open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
+              {track.rawUrl && (
+                <NextStepLine step={nextStep({ track, openSuggestions: suggestions.loaded ? openSuggestions.length : 0, outdated })}
+                  busy={!!pending.publish || edits.saveState === "saving"}
+                  go={(target) => {
+                    if (target === "review") {
+                      // Select the first open suggestion and hand it the keyboard, so Enter and S work right away.
+                      const id = openSuggestions[0]!.id;
+                      selectSuggestion(id);
+                      requestAnimationFrame(() => document.querySelector<HTMLElement>(`.suggestions-list [data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }));
+                    }
+                    else if (target === "publish") publish();
+                    else setPanel(target);
+                  }} />
+              )}
               {openPanel === "sound" && (
                 <div className="status-panel"><EnhanceCard track={track} pending={!!pending.enhance} error={actionError.enhance} run={run} /></div>
               )}
@@ -154,7 +177,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                         notice={notice}
                         saveState={edits.saveState} retrySave={edits.retrySave} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
-                        partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus}
+                        partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
@@ -196,7 +219,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
         </Container>
       </main>
       <audio ref={player.audioRef} preload="auto" />
-      <div className={`bottom-dock${showTimeline ? " bottom-dock-timeline" : ""}`}>
+      <div className={`bottom-dock${showTimeline ? " bottom-dock-timeline" : ""}${showSuggestions ? " bottom-dock-wide" : ""}`}>
         {showTimeline && track && (
           <Timeline trackId={track.trackId} source={player.source}
             url={player.source === "enhanced" ? track.enhancedUrl : track.rawUrl}
@@ -258,6 +281,19 @@ function PublishButton({ track, pending, unsaved, outdated, publish, open }: {
       title={track.status === "ENHANCING" ? "Enhancement is still running" : blocked ? "Waiting for your edits to save or the running export to finish" : `Publish as ${track.publishName}`}>
       {!busy && <UploadIcon />} {state === "PENDING" ? "Publishing" : state === "DONE" ? "Publish again" : "Publish"}
     </Button>
+  );
+}
+
+/** One line: where the recording is, and the one thing to do next. */
+function NextStepLine({ step, busy, go }: { step: NextStep; busy: boolean; go(target: NextTarget): void }) {
+  return (
+    <p className="next-step" role="status">
+      <span className="next-step-label">{step.tone === "done" ? "Done" : step.tone === "working" ? "In progress" : step.tone === "error" ? "Needs attention" : "Next"}</span>
+      <span className={step.tone === "error" ? "next-step-error" : step.tone === "done" ? "next-step-done" : undefined}>{step.text}</span>
+      {step.action && (
+        <Button variant="secondary" size="sm" disabled={busy && step.action.target === "publish"} onClick={() => go(step.action!.target)}>{step.action.label}</Button>
+      )}
+    </p>
   );
 }
 

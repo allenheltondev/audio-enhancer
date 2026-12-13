@@ -153,8 +153,8 @@ which words are deleted and which pauses are shortened from them:
 
 - A deleted run of words is cut from its first word's start to the next kept word's start, so the pause
   after it goes too.
-- A shortened pause is a cut inside the gap between two words, centred, so what is left of the silence is
-  split evenly before and after it (exactly that centred cut, in a gap of 0.5 s or more). Deleting the word
+- A shortened pause is a cut inside the gap between two words, centered, so what is left of the silence is
+  split evenly before and after it (exactly that centered cut, in a gap of 0.5 s or more). Deleting the word
   before a pause already cuts the whole pause, so a pause edit there is dropped rather than counted twice.
 - An insert strictly inside a cut is ignored (it would sit in removed audio); one at a cut's edge plays
   there. It is kept in the list, so restoring the words brings it back.
@@ -192,7 +192,7 @@ structured output. Four requests run at once; a part that still fails after retr
 Transcribe had it, and the run fails only if the glossary or every part fails.
 
 The editor cuts audio by word timings, so corrections are checked in code before they are used: a
-correction may change a word's text, or join up to 4 neighbouring words of one speaker into one word
+correction may change a word's text, or join up to 4 neighboring words of one speaker into one word
 ("air table" -> "Airtable", which spans both words' times), never add, drop or reorder words. Anything
 else the model proposes is dropped and the Transcribe text stands. Each changed word keeps what
 Transcribe heard in `original`. Transcribe's words are kept untouched in `words.raw.json`, so running

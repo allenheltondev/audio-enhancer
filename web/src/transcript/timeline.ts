@@ -31,16 +31,18 @@ export interface Paragraph {
 export interface GroupOptions {
   /** A silence at least this long (seconds) starts a new paragraph. */
   pauseSeconds?: number;
+  /** Whether a change of speaker starts a new paragraph. Off for a narration, which has one voice. */
+  bySpeaker?: boolean;
 }
 
 /** Splits words into paragraphs wherever the speaker changes or there is a long pause. */
-export function groupParagraphs(words: readonly Word[], { pauseSeconds = 1.0 }: GroupOptions = {}): Paragraph[] {
+export function groupParagraphs(words: readonly Word[], { pauseSeconds = 1.0, bySpeaker = true }: GroupOptions = {}): Paragraph[] {
   const paragraphs: Paragraph[] = [];
   let current: Paragraph | undefined;
   words.forEach((word, i) => {
     const previous = words[i - 1];
     const breaks = !current || !previous
-      || (word.speaker ?? "") !== (previous.speaker ?? "")
+      || (bySpeaker && (word.speaker ?? "") !== (previous.speaker ?? ""))
       || word.start - previous.end >= pauseSeconds;
     if (breaks) {
       current = { first: i, end: i + 1, speaker: word.speaker, start: word.start };
@@ -70,5 +72,3 @@ export function formatTime(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-export const LOW_CONFIDENCE = 0.7;
-export const isLowConfidence = (word: Word) => word.confidence !== undefined && word.confidence < LOW_CONFIDENCE;

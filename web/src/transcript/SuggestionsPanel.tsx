@@ -59,7 +59,7 @@ export function SuggestionsPanel({ words, edits, deleted, working, proofread, sk
   };
   const act = (edit: SuggestedEdit, action: "cut" | "skip") => {
     const at = edits.indexOf(edit);
-    // On to the next open one. With none left, a skipped row (which disappears) hands focus to a neighbour.
+    // On to the next open one. With none left, a skipped row (which disappears) hands focus to a neighbor.
     const next = nextOpen(at, edit.id) ?? (action === "skip" ? edits[at + 1] ?? edits[at - 1] : undefined);
     if (action === "cut") cut(edit);
     else skip(edit);

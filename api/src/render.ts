@@ -2,7 +2,7 @@
 // and encode from a pipe with a second ffmpeg. Memory stays flat however long the file or cut list is.
 //
 // Each join between two kept parts gets a short equal-power crossfade so there is no click. The fade
-// is centred on the join: the part before fades out over its own audio running a few ms into the cut,
+// is centered on the join: the part before fades out over its own audio running a few ms into the cut,
 // while the part after fades in from a few ms before its start. So the output is exactly as long as
 // a hard cut would make it (original length minus the cut ranges, to the sample), and the edited
 // timeline that captions use stays exact.
@@ -67,7 +67,7 @@ export class Cutter {
     for (let k = 0; k + 1 < kept.length; k++) {
       const [, a] = kept[k]!;
       const b = kept[k + 1]![0];
-      // Shorter fades where the cut or a neighbouring part is too short to give the fade room.
+      // Shorter fades where the cut or a neighboring part is too short to give the fade room.
       const h = Math.min(half, Math.floor((b - a) / 2), Math.floor(length(kept[k]!) / 2), Math.floor(length(kept[k + 1]!) / 2));
       add({ kind: "keep", start: cursor, end: a - h });
       add({ kind: "out", start: a - h, end: a + h, join: h });

@@ -51,6 +51,9 @@ GPU instance to start.
 Proofreading calls Claude in Amazon Bedrock. Before deploying, make sure the account has access to
 the model in the stack's `ProofreadModelId` parameter (default `us.anthropic.claude-sonnet-5-5`,
 a US inference profile). Without it, transcripts still work; proofreading reports FAILED with the reason.
+The "Grant deploy permissions" workflow turns the model on: the first call to a Claude model subscribes the
+account to it through AWS Marketplace, and the workflow makes that call as the deploy role, so the
+proofreading worker needs no Marketplace permissions.
 
 ### Production deploy
 

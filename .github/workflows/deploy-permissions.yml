@@ -1,7 +1,7 @@
 name: Grant deploy permissions
 
 # Applies infra/deploy-permissions.yaml: the extra permissions this app's deploys need, attached to the role the
-# workflows assume. Run by hand, once per account and again whenever that file changes. The role is changing its
+# workflows assume. Then calls the proofreading model once, which subscribes the account to it. Run by hand, once per account and again whenever that file changes. The role is changing its
 # own permissions here, so this only works if it may manage IAM policies; otherwise deploy the template once with
 # administrator credentials (the command is in the README).
 on:
@@ -48,6 +48,27 @@ jobs:
             --capabilities CAPABILITY_IAM \
             --no-fail-on-empty-changeset \
             --parameter-overrides "DeployRoleName=$ROLE_NAME"
+
+      # The first call to a Claude model in an account subscribes the account to it, using the caller's
+      # Marketplace permissions. Made here, once, so the proofreading worker's role needs none. New
+      # permissions and a new subscription both take a little while to apply, hence the retries.
+      - name: Turn on the proofreading model
+        run: |
+          MODEL=$(awk '/^  ProofreadModelId:/{f=1} f && /Default:/{print $2; exit}' template.yaml)
+          echo "Model: $MODEL"
+          for attempt in $(seq 1 12); do
+            if OUT=$(aws bedrock-runtime converse --model-id "$MODEL" \
+                --messages '[{"role":"user","content":[{"text":"Reply with OK."}]}]' \
+                --inference-config maxTokens=16 --query 'output.message.content[0].text' --output text 2>&1); then
+              echo "The model answered: $OUT"
+              echo "Proofreading model \`$MODEL\` is on in this account." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Attempt $attempt: $OUT"
+            sleep 30
+          done
+          echo "::error::The model could not be turned on: $OUT"
+          exit 1
 
       - name: Diagnose failed deploy
         if: ${{ failure() }}

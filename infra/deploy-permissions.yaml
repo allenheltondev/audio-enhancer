@@ -97,3 +97,19 @@ Resources:
               - servicequotas:RequestServiceQuotaIncrease
               - servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota
             Resource: '*'
+          # Turning on the proofreading model. Claude in Bedrock is sold through AWS Marketplace: the first call
+          # to a model in an account subscribes the account to it, with the caller's own permissions. The
+          # deploy role makes that one call (the "Grant deploy permissions" workflow), so the proofreading
+          # worker never needs Marketplace permissions.
+          - Sid: ModelSubscription
+            Effect: Allow
+            Action:
+              - aws-marketplace:Subscribe
+              - aws-marketplace:ViewSubscriptions
+            Resource: '*'
+          - Sid: ModelFirstCall
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.anthropic.*
+              - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.*

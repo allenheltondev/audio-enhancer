@@ -60,6 +60,33 @@ export function markdownToScript(markdown: string): string {
   return text.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " ").replace(/ ([.,!?;:])/g, "$1").trim()).filter((p) => /[\p{L}\p{N}]/u.test(p)).join("\n\n");
 }
 
+/**
+ * Hugo Markdown made fit to render for the narrator: plain Markdown, with Hugo's shortcodes gone.
+ * A shortcode that wraps code becomes a fenced code block, so the reader still sees where the code
+ * is; one that embeds something (a video, a tweet) leaves a line saying so; any other shortcode tag
+ * is dropped and what it wraps is kept. A leading heading that repeats the post's title is removed.
+ */
+export function markdownForReading(markdown: string, title?: string): string {
+  let text = markdown.replace(/\r\n?/g, "\n");
+  text = text.replace(/<!--[\s\S]*?-->/g, "");
+  const tag = (names: string) => `\\{\\{[<%]\\s*(${names})\\b([\\s\\S]*?)[>%]\\}\\}`;
+  // {{< highlight go >}} ... {{< /highlight >}}: the body, fenced, in the language the tag names.
+  text = text.replace(new RegExp(`${tag("highlight|code|codeblock|raw|mermaid")}([\\s\\S]*?)\\{\\{[<%]\\s*/\\s*\\1\\s*[>%]\\}\\}`, "g"),
+    (_all, name: string, args: string, body: string) => {
+      const language = name === "mermaid" ? "mermaid" : /^\s*([A-Za-z0-9+#-]+)/.exec(args)?.[1] ?? "";
+      return `\n\n\`\`\`\`${language}\n${body.replace(/^\n+|\s+$/g, "")}\n\`\`\`\`\n\n`;
+    });
+  text = text.replace(new RegExp(tag("gist|tweet|x|youtube|vimeo|instagram|figure"), "g"), (_all, name: string) => `\n\n*(${name === "figure" ? "image" : `${name} embed`})*\n\n`);
+  text = text.replace(/\{\{[<%][\s\S]*?[>%]\}\}/g, "");
+  text = text.replace(/\n{3,}/g, "\n\n").trim();
+  if (title) {
+    const heading = /^#\s+(.+?)\s*#*\s*(?:\n|$)/.exec(text);
+    const same = (a: string, b: string) => a.trim().toLowerCase().replace(/\s+/g, " ") === b.trim().toLowerCase().replace(/\s+/g, " ");
+    if (heading && same(heading[1]!, title)) text = text.slice(heading[0].length).trim();
+  }
+  return text;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Alignment: which part of the script a chunk of transcript words was read from.
 //

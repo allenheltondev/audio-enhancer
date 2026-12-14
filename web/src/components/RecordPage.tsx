@@ -4,6 +4,8 @@
 // uploads it. Started from a blog post, the recording is created already linked to it.
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Container, Skeleton, Spinner } from "@readysetcloud/ui";
+import Markdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { ApiClient, PostScript } from "../api/types";
 import { useRecorder } from "../recorder/useRecorder";
 import { Waveform, type WaveformHandle } from "../recorder/Waveform";
@@ -112,7 +114,7 @@ export function RecordPage({ api, contentId }: { api: ApiClient; contentId?: str
           )}
 
           {contentId && !postError
-            ? (post ? <Script text={post.script} title={post.title} /> : <div className="script"><Skeleton width="100%" height="8rem" /></div>)
+            ? (post ? <Script post={post} /> : <div className="script"><Skeleton width="100%" height="8rem" /></div>)
             : (
               <p className="record-empty">
                 No script here. Press the red button, say what you came to say, and press it again to pause.
@@ -205,10 +207,23 @@ const STATE_CLASS: Record<string, string> = {
   recording: "console-state-recording", paused: "console-state-paused", ready: "console-state-ready", take: "console-state-take",
 };
 
-/** The post as the narrator reads it. Memoized: the timer re-renders the page several times a second. */
-const Script = memo(function Script({ text, title }: { text: string; title: string }) {
-  // A post that opens with its own title as a heading: the page already shows it.
-  const paragraphs = useMemo(() => text.split(/\n{2,}/).map((p) => p.trim()).filter((p, n) => p && !(n === 0 && p === title.trim())), [text, title]);
+/**
+ * The post as the narrator reads it: its Markdown rendered, with what is not read aloud (code blocks,
+ * images) dimmed so the place is kept. Without Markdown, the plain script. Memoized: the timer
+ * re-renders the page several times a second.
+ */
+const Script = memo(function Script({ post }: { post: PostScript }) {
+  const paragraphs = useMemo(
+    () => post.script.split(/\n{2,}/).map((p) => p.trim()).filter((p, n) => p && !(n === 0 && p === post.title.trim())),
+    [post.script, post.title]);
+  if (post.markdown?.trim()) {
+    return (
+      <article className="script script-md" aria-label="Script">
+        {/* Raw HTML in a post is not rendered: skipHtml drops it, and nothing here sets inner HTML. */}
+        <Markdown remarkPlugins={[remarkGfm]} skipHtml components={SCRIPT_PARTS}>{post.markdown}</Markdown>
+      </article>
+    );
+  }
   if (paragraphs.length === 0) return <p className="record-empty">This post has no text to read.</p>;
   return (
     <article className="script" aria-label="Script">
@@ -216,3 +231,16 @@ const Script = memo(function Script({ text, title }: { text: string; title: stri
     </article>
   );
 });
+
+const SCRIPT_PARTS: Components = {
+  // A link opens beside the recording, never in place of it.
+  a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
+  // Images are not read, and a post's relative image paths would not load here anyway.
+  img: ({ alt }) => <span className="script-aside">Image{alt ? `: ${alt}` : ""}</span>,
+  pre: ({ children }) => (
+    <figure className="script-code">
+      <figcaption className="script-aside">Code, not read aloud</figcaption>
+      <pre>{children}</pre>
+    </figure>
+  ),
+};

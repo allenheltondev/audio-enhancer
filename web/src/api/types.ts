@@ -86,7 +86,10 @@ export interface LinkedPost {
 export interface PostScript {
   contentId: string;
   title: string;
+  /** The post as plain spoken text, paragraphs separated by blank lines. */
   script: string;
+  /** The post as Markdown to render: Hugo shortcodes removed, the title heading dropped. */
+  markdown?: string;
 }
 
 /** A published blog post in Booked. */

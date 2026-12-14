@@ -820,7 +820,10 @@ test("booked: a post's spoken text can be read before any recording exists, for 
   const w = bookedWorld();
   const read = await w.call("alice", "GET /posts/{contentId}/script", { contentId: "c-2" });
   assert.equal(read.status, 200);
-  assert.deepEqual(read.body, { contentId: "c-2", title: "Studio sound at home", script: "Studio sound\n\nA quiet room, and a mic." });
+  assert.deepEqual({ ...read.body, markdown: undefined }, { contentId: "c-2", title: "Studio sound at home", script: "Studio sound\n\nA quiet room, and a mic.", markdown: undefined });
+  assert.equal(typeof read.body.markdown, "string");
+  assert.doesNotMatch(read.body.markdown, /\{\{/, "no Hugo shortcodes in what the recorder renders");
+  assert.match(read.body.markdown, /A \*\*quiet\*\* room/);
   assert.deepEqual(w.calls, [{ op: "get c-2", authorization: "Bearer token-of-alice" }]);
   w.state.failWith = new BookedError("not_found", "gone");
   assert.equal((await w.call("alice", "GET /posts/{contentId}/script", { contentId: "nope" })).status, 404);

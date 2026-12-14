@@ -1,7 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { indexScript, markdownToScript, scriptExcerpt } from "../src/script.js";
+import { indexScript, markdownForReading, markdownToScript, scriptExcerpt } from "../src/script.js";
 import type { Word } from "../src/transcript.js";
+
+// ---------------------------------------------------------------------------------------------
+// Markdown -> Markdown to render for the narrator
+
+test("reading: shortcodes go, code shortcodes become fenced blocks, embeds leave a note, the repeated title is dropped", () => {
+  const markdown = [
+    "# My  Post", "", "Intro with **bold** and a [link](https://example.com).", "",
+    "{{< highlight go \"linenos=table\" >}}", "func main() {}", "{{< /highlight >}}", "",
+    "{{< youtube abc123 >}}", "", "{{% notice tip %}}", "Keep *this* text.", "{{% /notice %}}", "",
+    "<!-- more -->", "## Next", "", "```js", "const a = 1;", "```", "", "- one", "- two",
+  ].join("\r\n");
+  assert.equal(markdownForReading(markdown, "my post"), [
+    "Intro with **bold** and a [link](https://example.com).", "",
+    "````go", "func main() {}", "````", "",
+    "*(youtube embed)*", "", "Keep *this* text.", "",
+    "## Next", "", "```js", "const a = 1;", "```", "", "- one", "- two",
+  ].join("\n"));
+  // A first heading that is not the title stays; with no title nothing is dropped.
+  assert.equal(markdownForReading("# Other\n\nText", "My post"), "# Other\n\nText");
+  assert.equal(markdownForReading("# My post\n\nText"), "# My post\n\nText");
+  assert.equal(markdownForReading(""), "");
+});
 
 // ---------------------------------------------------------------------------------------------
 // Markdown -> script

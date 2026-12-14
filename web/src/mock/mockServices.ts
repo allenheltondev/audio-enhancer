@@ -12,7 +12,7 @@ import type { ApiClient, BlogPost, Cut, Edits, Insert, Track, Word } from "../ap
 import { ApiError, contentTypeOf } from "../api/types";
 import { activeInserts, deletedFromCuts, editsDigest, toEditedTime } from "../transcript/cuts";
 import { findOffScript } from "../../../api/src/offscript";
-import { markdownToScript } from "../../../api/src/script";
+import { markdownForReading, markdownToScript } from "../../../api/src/script";
 import enhancedUrl from "./sample-enhanced.mp3";
 import originalUrl from "./sample-original.mp3";
 import { mockProofread, withTranscribeMistakes } from "./mockProofread";
@@ -334,7 +334,8 @@ export function createMockApi(): ApiClient {
       refuses();
       const post = POSTS.find((p) => p.contentId === contentId);
       if (!post) throw new ApiError(404, "That post was not found in Booked.");
-      return { contentId, title: post.title, script: markdownToScript(POST_MARKDOWN[contentId] ?? `# ${post.title}\n\nThis sample post has no text in mock mode.`) };
+      const markdown = POST_MARKDOWN[contentId] ?? `# ${post.title}\n\nThis sample post has no text in mock mode.`;
+      return { contentId, title: post.title, script: markdownToScript(markdown), markdown: markdownForReading(markdown, post.title) };
     },
     async listPosts() {
       await wait(400);

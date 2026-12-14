@@ -62,6 +62,25 @@
   /* The post, set to be read aloud from a little distance. */
   .script { margin-top: 2rem; font-size: 1.5rem; line-height: 1.7; color: rgb(var(--foreground)); }
   .script p { margin: 0 0 1.1em; }
+  /* A post's Markdown, rendered: headings mark the sections, and what is not read aloud is dimmed. */
+  .script-md h1, .script-md h2, .script-md h3, .script-md h4 { margin: 1.6em 0 0.5em; font-size: 1.75rem; line-height: 1.25; font-weight: 800; letter-spacing: -0.01em; }
+  .script-md h3, .script-md h4 { font-size: 1.5rem; }
+  .script-md > :first-child { margin-top: 0; }
+  .script-md ul, .script-md ol { margin: 0 0 1.1em; padding-left: 1.4em; }
+  .script-md ul { list-style: disc; }
+  .script-md ol { list-style: decimal; }
+  .script-md li { margin: 0.25em 0; }
+  .script-md li > p { margin: 0; }
+  .script-md blockquote { margin: 0 0 1.1em; padding-left: 1em; border-left: 3px solid rgb(var(--border)); color: rgb(var(--muted-foreground)); }
+  .script-md a { color: inherit; text-decoration: underline; text-decoration-color: rgb(var(--primary-600) / 0.5); text-underline-offset: 0.18em; }
+  .script-md strong { font-weight: 700; }
+  .script-md :not(pre) > code { padding: 0.05em 0.3em; border-radius: 0.25rem; background: rgb(var(--muted)); font-family: var(--font-mono); font-size: 0.85em; }
+  .script-md hr { margin: 1.5em 0; border: 0; border-top: 1px solid rgb(var(--border)); }
+  .script-md table { margin: 0 0 1.1em; font-size: 1rem; border-collapse: collapse; }
+  .script-md th, .script-md td { padding: 0.25rem 0.75rem; border: 1px solid rgb(var(--border)); text-align: left; }
+  .script-aside { font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: rgb(var(--muted-foreground)); }
+  .script-code { margin: 0 0 1.5rem; padding: 0.625rem 0.875rem; border: 1px dashed rgb(var(--border)); border-radius: 0.5rem; opacity: 0.7; }
+  .script-code pre { margin: 0.375rem 0 0; max-height: 9rem; overflow: auto; font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.5; color: rgb(var(--muted-foreground)); white-space: pre; }
 
   /* The console is dark in both themes, like the gear it stands in for. */
   .console {

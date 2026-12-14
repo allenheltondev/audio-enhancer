@@ -6,7 +6,7 @@ import { activeInserts, editsDigest, type Cut, type Insert } from "./edits.js";
 import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
-import { markdownToScript } from "./script.js";
+import { markdownForReading, markdownToScript } from "./script.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat, Insert };
@@ -749,7 +749,10 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!contentId || contentId.length > 200) return error(400, "contentId is required.");
       try {
         const post = await deps.booked.getPost(event.headers?.authorization ?? "", contentId);
-        return json(200, { contentId: post.contentId, title: post.title, script: markdownToScript(post.markdown) });
+        return json(200, {
+          contentId: post.contentId, title: post.title, script: markdownToScript(post.markdown),
+          markdown: markdownForReading(post.markdown, post.title),
+        });
       } catch (cause) {
         return bookedError(cause);
       }

@@ -133,7 +133,7 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `POST /tracks/{trackId}/proofread/revert` with `{"indices": [n, ...]}` | Puts back what Transcribe heard for those corrected words (indices into the transcript's words, which do not change); returns the track. 409 unless proofreading is DONE |
 | `GET /tracks` | Your tracks |
 | `GET /posts` | Your published blog posts in Booked, newest first: `{posts: [{contentId, title, publishDate, url}]}`. 404 when Booked is not set up |
-| `GET /posts/{contentId}/script` | What a narrator reads from that post: `{contentId, title, script}`, the post's text without code, images and markup. The recorder shows it. |
+| `GET /posts/{contentId}/script` | What a narrator reads from that post: `{contentId, title, script, markdown}`. `script` is the post's text without code, images and markup; `markdown` is the post with its shortcodes cleaned up, which the recorder renders. |
 | `PUT /tracks/{trackId}/post` with `{"contentId"}` | Links the blog post the recording narrates; returns the track with `post: {contentId, title, url}`. Does not proofread again by itself |
 | `DELETE /tracks/{trackId}/post` | Unlinks it; returns the track |
 

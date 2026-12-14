@@ -69,7 +69,7 @@ export interface LinkedPost { contentId: string; title: string; url: string | nu
 export interface Publication {
   /** PENDING: waiting for the MP3 export it started (or found running) to finish. */
   status: "PENDING" | "DONE" | "FAILED";
-  /** The file name, `<post slug>.mp3`. */
+  /** The file name: the post's slug with underscores for hyphens, as MP3. */
   name: string;
   url?: string;
   publishedAt?: string;
@@ -410,13 +410,15 @@ async function startExport(deps: Deps, track: Track, format: ExportFormat, sourc
   return updated;
 }
 
-/** The published file's name for a post: its Booked slug, or for posts linked before slugs were kept, the last part of its URL. */
+/**
+ * The published file's name for a post: its Booked slug with underscores for the hyphens (the convention
+ * for audio and image file names), or for posts linked before slugs were kept, the last part of its URL. */
 export function publishName(post: LinkedPost): string | undefined {
   let slug = post.slug ?? undefined;
   if (!slug && post.url) {
     try { slug = new URL(post.url).pathname.split("/").filter(Boolean).pop()?.toLowerCase(); } catch { /* not a URL */ }
   }
-  return slug && /^[a-z0-9][a-z0-9-]{0,199}$/.test(slug) ? `${slug}.mp3` : undefined;
+  return slug && /^[a-z0-9][a-z0-9-]{0,199}$/.test(slug) ? `${slug.replaceAll("-", "_")}.mp3` : undefined;
 }
 
 /** Copies the finished export to the public bucket and records the outcome. */

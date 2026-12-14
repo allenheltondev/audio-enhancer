@@ -72,7 +72,7 @@ export interface Track extends TrackBase {
   post?: LinkedPost;
   /** Whether the API has a public bucket to publish finished narrations to. */
   publishEnabled?: boolean;
-  /** What the published file would be called (the linked post's slug, as MP3), when a post can name it. */
+  /** What the published file would be called (the linked post's slug with underscores for hyphens, as MP3), when a post can name it. */
   publishName?: string;
   publication?: Publication;
 }

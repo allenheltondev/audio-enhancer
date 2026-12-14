@@ -967,7 +967,7 @@ test("publish: copies a current MP3 export to the public bucket under the post's
   const started = await w.call("alice", route, { trackId: "track-1" });
   assert.equal(started.status, 202);
   assert.equal(started.body.track.publication.status, "PENDING");
-  assert.equal(started.body.track.publishName, "my-post.mp3");
+  assert.equal(started.body.track.publishName, "my_post.mp3");
   assert.deepEqual([track().export!.format, track().export!.source, track().export!.status], ["mp3", "raw", "RUNNING"]);
   assert.equal(w.exported.length, 1);
   assert.equal((await w.call("alice", route, { trackId: "track-1" })).status, 202, "asking again while it waits changes nothing");
@@ -977,9 +977,9 @@ test("publish: copies a current MP3 export to the public bucket under the post's
   // The worker finishes; the next look at the track publishes it.
   w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "READY" } });
   const seen = await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
-  assert.deepEqual(published, [{ sourceKey: track().export!.audioKey, name: "my-post.mp3" }]);
+  assert.deepEqual(published, [{ sourceKey: track().export!.audioKey, name: "my_post.mp3" }]);
   assert.equal(seen.body.track.publication.status, "DONE");
-  assert.equal(seen.body.track.publication.url, "https://pub.example/my-post.mp3");
+  assert.equal(seen.body.track.publication.url, "https://pub.example/my_post.mp3");
   const [row] = (await w.call("alice", "GET /tracks")).body.tracks;
   assert.deepEqual([row.publishStatus, row.publishCurrent], ["DONE", true]);
 
@@ -987,7 +987,7 @@ test("publish: copies a current MP3 export to the public bucket under the post's
   w.tracks.set("alice/track-1", { ...track(), post: { ...track().post!, slug: "booked-slug" } });
   assert.equal((await w.call("alice", route, { trackId: "track-1" })).status, 200);
   assert.equal(w.exported.length, 1);
-  assert.equal(published[1]!.name, "booked-slug.mp3");
+  assert.equal(published[1]!.name, "booked_slug.mp3");
 
   // New edits: the published file is out of date, and publishing renders again.
   await w.call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 1, end: 2 }] } });

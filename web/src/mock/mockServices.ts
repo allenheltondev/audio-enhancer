@@ -151,7 +151,7 @@ export function createMockApi(): ApiClient {
     return track;
   }
 
-  const nameOf = (track: MockTrack) => (track.post?.url ? `${new URL(track.post.url).pathname.split("/").filter(Boolean).pop()}.mp3` : undefined);
+  const nameOf = (track: MockTrack) => (track.post?.url ? `${new URL(track.post.url).pathname.split("/").filter(Boolean).pop()?.replaceAll("-", "_")}.mp3` : undefined);
   const published = (track: MockTrack) => ({ status: "DONE" as const, name: nameOf(track)!, url: `https://my-public-bucket.s3.amazonaws.com/${nameOf(track)}`,
     publishedAt: new Date().toISOString(), cutsDigest: track.export!.cutsDigest });
 

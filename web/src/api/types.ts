@@ -83,6 +83,12 @@ export interface LinkedPost {
   url: string | null;
 }
 
+export interface PostScript {
+  contentId: string;
+  title: string;
+  script: string;
+}
+
 /** A published blog post in Booked. */
 export interface BlogPost extends LinkedPost {
   /** YYYY-MM-DD */
@@ -187,6 +193,8 @@ export interface ApiClient {
   revertCorrections(trackId: string, indices: number[]): Promise<Track>;
   /** Published blog posts in Booked, newest first. */
   listPosts(): Promise<BlogPost[]>;
+  /** What a narrator reads from a post: its text without code, images and markup, paragraphs separated by blank lines. */
+  getPostScript(contentId: string): Promise<PostScript>;
   /** Suggested cuts from the last finished proofreading run; none before one finishes. */
   getSuggestions(trackId: string): Promise<{ transcriptRevision: number; suggestions: Suggestion[] }>;
   /** Links the blog post the recording narrates. Does not proofread again by itself. */

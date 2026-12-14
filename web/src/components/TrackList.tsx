@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card, Container, EmptyState, ErrorState, Skeleton, Spinner, StatusBadge, cx, type StatusBadgeTone } from "@readysetcloud/ui";
 import { uploadProblem, type ApiClient, type BlogPost, type TrackSummary } from "../api/types";
-import { trackHref } from "../router";
+import { recordHref, trackHref } from "../router";
+import { deleteSession, listSessions, loadChunks, type RecordingSession } from "../recorder/store";
+import { recordingName, wavFile } from "../recorder/wav";
 import { formatTime } from "../transcript/timeline";
-import { AlertIcon, CheckIcon, LinkIcon, UploadIcon, WaveIcon } from "./icons";
+import { AlertIcon, CheckIcon, LinkIcon, MicIcon, UploadIcon, WaveIcon } from "./icons";
 import { PostPicker } from "./PostLink";
 
 interface Upload {
@@ -42,14 +44,29 @@ export function TrackList({ api }: { api: ApiClient }) {
   const update = (id: number, change: Partial<Upload>) =>
     setUploads((list) => list.map((u) => (u.id === id ? { ...u, ...change } : u)));
 
-  function start(files: Iterable<File>) {
+  /** Recordings made here that were never uploaded: a closed tab or a crash mid-take. */
+  const [unfinished, setUnfinished] = useState<RecordingSession[]>([]);
+  useEffect(() => { void listSessions().then(setUnfinished); }, []);
+  const forget = (session: RecordingSession) => {
+    void deleteSession(session.id);
+    setUnfinished((list) => list.filter((s) => s.id !== session.id));
+  };
+  const recover = async (session: RecordingSession) => {
+    const chunks = await loadChunks(session.id);
+    if (chunks.length === 0) return forget(session);
+    const file = wavFile(chunks, session.sampleRate, recordingName(session.postTitle, new Date(session.startedAt)));
+    setUnfinished((list) => list.filter((s) => s.id !== session.id));
+    start([file], session.contentId, () => void deleteSession(session.id));
+  };
+
+  function start(files: Iterable<File>, contentId = post?.contentId, uploaded?: () => void) {
     for (const file of files) {
       const id = nextId.current++;
       const problem = uploadProblem(file);
       setUploads((list) => [...list, { id, name: file.name, progress: 0, error: problem }]);
       if (problem) continue;
-      api.uploadTrack(file, (progress) => update(id, { progress }), post?.contentId)
-        .then((track) => { update(id, { progress: 1, trackId: track.trackId }); refresh(); })
+      api.uploadTrack(file, (progress) => update(id, { progress }), contentId)
+        .then((track) => { update(id, { progress: 1, trackId: track.trackId }); uploaded?.(); refresh(); })
         .catch((error: unknown) => update(id, { error: error instanceof Error ? error.message : String(error) }));
     }
     setPost(undefined); // one post, one upload
@@ -84,23 +101,33 @@ export function TrackList({ api }: { api: ApiClient }) {
         <input ref={input} type="file" hidden multiple accept="audio/*,.wav,.mp3,.m4a,.flac"
           onChange={(e) => { if (e.target.files) start(e.target.files); e.target.value = ""; }} />
 
-        {bookedEnabled && (
-          <p className="start-from-post">
-            {post ? (
-              <>
-                <LinkIcon />
-                <span className="min-w-0">The next upload will be linked to <strong>{post.title}</strong>.</span>
-                <Button variant="ghost" size="sm" onClick={() => setPicking(true)}>Change</Button>
-                <Button variant="ghost" size="sm" onClick={() => setPost(undefined)}>Clear</Button>
-              </>
-            ) : (
-              <>
-                <span>Narrating a blog post?</span>
-                <Button variant="secondary" size="sm" onClick={() => setPicking(true)}><LinkIcon /> Start from a blog post</Button>
-              </>
-            )}
-          </p>
-        )}
+        <p className="start-from-post">
+          {post ? (
+            <>
+              <LinkIcon />
+              <span className="min-w-0">Narrating <strong>{post.title}</strong>. Record it here, or upload a file above.</span>
+              <a className="btn btn-primary btn-sm" href={recordHref(post.contentId)}><MicIcon size={16} /> Record it now</a>
+              <Button variant="ghost" size="sm" onClick={() => setPicking(true)}>Change</Button>
+              <Button variant="ghost" size="sm" onClick={() => setPost(undefined)}>Clear</Button>
+            </>
+          ) : (
+            <>
+              <span>No file yet?</span>
+              <a className="btn btn-secondary btn-sm" href={recordHref()}><MicIcon size={16} /> Record</a>
+              {bookedEnabled && <Button variant="secondary" size="sm" onClick={() => setPicking(true)}><LinkIcon /> Start from a blog post</Button>}
+            </>
+          )}
+        </p>
+        {unfinished.map((session) => (
+          <div key={session.id} className="unfinished card" role="status">
+            <span className="min-w-0">
+              <strong>An unfinished recording was saved</strong>: {formatTime(session.frames / session.sampleRate)}
+              {session.postTitle ? <> of <em>{session.postTitle}</em></> : null}, from {new Date(session.startedAt).toLocaleString()}.
+            </span>
+            <Button size="sm" onClick={() => void recover(session)}><UploadIcon /> Upload it</Button>
+            <Button variant="ghost" size="sm" onClick={() => forget(session)}>Discard</Button>
+          </div>
+        ))}
         {picking && (
           <PostPicker api={api} current={post?.contentId} heading="Start from a blog post" onClose={() => setPicking(false)}
             onPick={(picked) => { setPost(picked); setPicking(false); }} />

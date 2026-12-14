@@ -329,6 +329,13 @@ export function createMockApi(): ApiClient {
       if (changed) Object.assign(track, { corrections: corrections(track.words), transcriptRevision: track.transcriptRevision + 1 });
       return view(track);
     },
+    async getPostScript(contentId) {
+      await wait(250);
+      refuses();
+      const post = POSTS.find((p) => p.contentId === contentId);
+      if (!post) throw new ApiError(404, "That post was not found in Booked.");
+      return { contentId, title: post.title, script: markdownToScript(POST_MARKDOWN[contentId] ?? `# ${post.title}\n\nThis sample post has no text in mock mode.`) };
+    },
     async listPosts() {
       await wait(400);
       refuses();

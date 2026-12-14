@@ -133,6 +133,7 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `POST /tracks/{trackId}/proofread/revert` with `{"indices": [n, ...]}` | Puts back what Transcribe heard for those corrected words (indices into the transcript's words, which do not change); returns the track. 409 unless proofreading is DONE |
 | `GET /tracks` | Your tracks |
 | `GET /posts` | Your published blog posts in Booked, newest first: `{posts: [{contentId, title, publishDate, url}]}`. 404 when Booked is not set up |
+| `GET /posts/{contentId}/script` | What a narrator reads from that post: `{contentId, title, script}`, the post's text without code, images and markup. The recorder shows it. |
 | `PUT /tracks/{trackId}/post` with `{"contentId"}` | Links the blog post the recording narrates; returns the track with `post: {contentId, title, url}`. Does not proofread again by itself |
 | `DELETE /tracks/{trackId}/post` | Unlinks it; returns the track |
 
@@ -274,6 +275,11 @@ and saves, plays and exports the same way. The waveform is computed in the brows
 read directly; FLAC and MP3 are decoded a couple of MB at a time, so an hour stays at a few hundred MB at
 most; other formats are decoded whole only up to 16 MB). If it cannot be drawn, the timeline still shows
 the words and edits.
+Recordings can be made in the app (`#/record`, or `#/record/<contentId>` to narrate a post, which shows
+its text to read): pick the microphone, watch the level, pause and resume. The microphone is opened raw
+(the browser's echo cancellation, noise suppression and automatic gain are off) and the take is a 16-bit
+mono WAV, saved to IndexedDB every few seconds so a closed tab does not lose it; the recordings page
+offers an unfinished take for upload.
 Export renders the edits to an MP3 or WAV with captions. The file is leveled to a standard loudness
 (-16 LUFS for stereo, -19 for mono, which plays equally loud): one fixed gain from a measuring pass,
 with a peak limiter at -1.5 dBFS behind it and no compression. Added pauses are filled with the

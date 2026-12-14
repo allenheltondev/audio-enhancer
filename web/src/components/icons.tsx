@@ -65,3 +65,12 @@ export const ZoomOutIcon = ({ size = 16 }: Props) => (
 export const FitIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3M4 5v14M20 5v14" /></svg>
 );
+export const MicIcon = ({ size = 18 }: Props) => (
+  <svg {...svg(size)}><rect x="9" y="2.5" width="6" height="11.5" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" /></svg>
+);
+export const StopIcon = ({ size = 20 }: Props) => (
+  <svg {...svg(size)} fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2.5" /></svg>
+);
+export const RecordIcon = ({ size = 20 }: Props) => (
+  <svg {...svg(size)} fill="currentColor" stroke="none"><circle cx="12" cy="12" r="7" /></svg>
+);

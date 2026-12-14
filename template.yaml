@@ -243,6 +243,7 @@ Resources:
         RevertProofread: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/proofread' } }
         RevertCorrections: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/proofread/revert' } }
         ListPosts: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: /posts } }
+        PostScript: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/posts/{contentId}/script' } }
         LinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: PUT, Path: '/tracks/{trackId}/post' } }
         UnlinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/post' } }
         OffScript: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/offscript' } }

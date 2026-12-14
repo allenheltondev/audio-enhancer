@@ -58,8 +58,8 @@ function world() {
     newId: () => `track-${++ids}`,
     now: () => "2026-01-01T00:00:00.000Z",
   };
-  const call = async (user: string | undefined, routeKey: string, options: { trackId?: string; body?: unknown } = {}) => {
-    const event: HttpEvent = { routeKey, pathParameters: { trackId: options.trackId }, headers: { authorization: `Bearer token-of-${user}` },
+  const call = async (user: string | undefined, routeKey: string, options: { trackId?: string; contentId?: string; body?: unknown } = {}) => {
+    const event: HttpEvent = { routeKey, pathParameters: { trackId: options.trackId, contentId: options.contentId }, headers: { authorization: `Bearer token-of-${user}` },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       requestContext: user === undefined ? {} : { authorizer: { jwt: { claims: { sub: user } } } } };
     const result = await handle(deps, event);
@@ -814,6 +814,17 @@ test("booked: lists posts with the caller's own token, and says the feature is o
   assert.deepEqual(w.calls, [{ op: "list", authorization: "Bearer token-of-alice" }]);
   await w.call("alice", "POST /tracks", { body: upload });
   assert.equal((await get(w)).bookedEnabled, true);
+});
+
+test("booked: a post's spoken text can be read before any recording exists, for the recorder", async () => {
+  const w = bookedWorld();
+  const read = await w.call("alice", "GET /posts/{contentId}/script", { contentId: "c-2" });
+  assert.equal(read.status, 200);
+  assert.deepEqual(read.body, { contentId: "c-2", title: "Studio sound at home", script: "Studio sound\n\nA quiet room, and a mic." });
+  assert.deepEqual(w.calls, [{ op: "get c-2", authorization: "Bearer token-of-alice" }]);
+  w.state.failWith = new BookedError("not_found", "gone");
+  assert.equal((await w.call("alice", "GET /posts/{contentId}/script", { contentId: "nope" })).status, 404);
+  assert.equal((await world().call("alice", "GET /posts/{contentId}/script", { contentId: "c-2" })).status, 404, "off without Booked");
 });
 
 test("booked: linking stores the post on the track and its spoken text next to the transcript", async () => {

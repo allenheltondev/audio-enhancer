@@ -742,6 +742,18 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
         return bookedError(cause);
       }
     }
+    case "GET /posts/{contentId}/script": {
+      // What a narrator reads from a post, before any recording exists: the in-app recorder shows it.
+      if (!deps.booked) return error(404, BOOKED_OFF);
+      const contentId = event.pathParameters?.contentId ?? "";
+      if (!contentId || contentId.length > 200) return error(400, "contentId is required.");
+      try {
+        const post = await deps.booked.getPost(event.headers?.authorization ?? "", contentId);
+        return json(200, { contentId: post.contentId, title: post.title, script: markdownToScript(post.markdown) });
+      } catch (cause) {
+        return bookedError(cause);
+      }
+    }
     case "PUT /tracks/{trackId}/post": {
       if (!deps.booked) return error(404, BOOKED_OFF);
       const track = await deps.tracks.get(userId, trackId);

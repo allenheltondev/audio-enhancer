@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { trackActivity, transcriptKey, type Deps, type ExportJob, type ExportStatus, type Track, type TrackExport } from "./app.js";
 import { buildSrt } from "./captions.js";
 import { editsDigest } from "./edits.js";
-import { renderFile } from "./render.js";
+import { renderFile, targetLoudness } from "./render.js";
 import type { Word } from "./transcript.js";
 
 export interface WorkerDeps {
@@ -42,7 +42,7 @@ export async function runExport(deps: WorkerDeps, job: ExportJob, workDir = tmpd
     const input = join(dir, "input");
     const output = join(dir, `output.${current.format}`);
     await deps.storage.download(sourceKey, input);
-    await renderFile(input, output, cuts, current.format, { inserts });
+    await renderFile(input, output, cuts, current.format, { inserts, roomTone: true, loudness: targetLoudness, log: (message) => console.warn(message) });
     await deps.storage.upload(current.audioKey, output, CONTENT_TYPES[current.format]);
 
     // READY means words.json has been written. (Asking S3 instead would need list access to the bucket.)

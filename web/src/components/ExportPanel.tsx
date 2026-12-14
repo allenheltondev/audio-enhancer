@@ -57,7 +57,8 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
 
       {!latest ? (
         <p className="job-state">
-          Download the edited recording{track.transcriptStatus === "READY" ? ", with captions," : ""} as one file. It includes your edits as they are when you start it.
+          Download the edited recording{track.transcriptStatus === "READY" ? ", with captions," : ""} as one file. It includes your edits as they are when you start it,
+          is leveled to a standard listening loudness, and fills added pauses with the room's own background.
         </p>
       ) : running ? (
         <p className="job-state job-state-working" role="status">

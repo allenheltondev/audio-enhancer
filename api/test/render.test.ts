@@ -10,7 +10,7 @@ import { after, test } from "node:test";
 import type { Track, TrackExport } from "../src/app.js";
 import { toEditedTime, cutsDigest, editsDigest, type Cut, type Insert } from "../src/edits.js";
 import { runExport, type WorkerDeps } from "../src/exporter.js";
-import { Cutter, Inserter, ffmpegArgs, placeInserts, renderFile } from "../src/render.js";
+import { Cutter, Inserter, ToneFinder, ffmpegArgs, levelGain, loopTone, measuredLoudness, placeInserts, renderFile, targetLoudness } from "../src/render.js";
 
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
 const dir = mkdtempSync(join(tmpdir(), "render-test-"));
@@ -124,7 +124,11 @@ test("render: ffmpeg decodes to raw float PCM on a pipe and encodes from one", (
   assert.deepEqual(ffmpegArgs("in.flac", "out.mp3", "mp3", 44100, 1), {
     decode: ["-v", "error", "-nostdin", "-i", "in.flac", "-map", "0:a:0", "-vn", "-f", "f32le", "-ar", "44100", "-ac", "1", "pipe:1"],
     encode: ["-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", "44100", "-ac", "1", "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", "128k", "out.mp3"],
+    measure: ["-hide_banner", "-nostats", "-nostdin", "-f", "f32le", "-ar", "44100", "-ac", "1", "-i", "pipe:0", "-af", "loudnorm=print_format=json", "-f", "null", "-"],
   });
+  // A gain adds one filter chain to the encode: the gain, then a limiter under the peak ceiling.
+  const leveled = ffmpegArgs("in", "out.wav", "wav", 44100, 1, 6.5).encode;
+  assert.equal(leveled[leveled.indexOf("-af") + 1], "volume=6.50dB,alimiter=limit=0.841:level=false:attack=5:release=50");
   assert.deepEqual(ffmpegArgs("in", "out.wav", "wav", 96000, 2).encode.slice(-3), ["-c:a", "pcm_s24le", "out.wav"]);
   assert.deepEqual(ffmpegArgs("in", "out.mp3", "mp3", 96000, 2).encode.slice(-7), ["-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "out.mp3"]);
 });
@@ -271,6 +275,153 @@ ffmpegTest("render: one shortened pause and one added pause give the expected le
   const inside = join(dir, "pauses-inside.wav");
   await renderFile(input, inside, cuts, "wav", { inserts: [{ at: 2, duration: 1 }] });
   assert.ok(Math.abs(decode(inside, 1).length / rate - 3) <= 2 / rate);
+});
+
+// ---- Room tone and loudness ----
+
+/** Deterministic noise in [-1, 1). */
+function noise(seed: number) {
+  let s = seed >>> 0;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 2 ** 31 - 1; };
+}
+const rms = (samples: Float32Array, from = 0, to = samples.length) => {
+  let sum = 0;
+  for (let i = from; i < to; i++) sum += samples[i]! * samples[i]!;
+  return Math.sqrt(sum / Math.max(1, to - from));
+};
+
+test("tone finder: picks the quietest half second, away from the ends, in any chunk size", () => {
+  const rate = 1000;
+  const random = noise(7);
+  // 4 s: loud, except a quiet stretch from 2.0 to 2.7 s. The first and last quarter second are silent, and must not win.
+  const input = Float32Array.from({ length: 4 * rate }, (_, i) =>
+    i < 250 || i >= 3750 ? 0 : (i >= 2000 && i < 2700 ? 0.01 : 0.5) * random());
+  for (const chunk of [1, 37, 1000, 4000]) {
+    const finder = new ToneFinder(rate, 1);
+    for (let i = 0; i < input.length; i += chunk) finder.push(input.subarray(i, i + chunk));
+    const tone = finder.result()!;
+    assert.equal(tone.length, 500, `chunk ${chunk}`);
+    assert.ok(rms(tone) > 0.003 && rms(tone) < 0.01, `chunk ${chunk}: the quiet stretch, not the silence at the ends (${rms(tone)})`);
+  }
+  // Too short to have a window away from the ends: nothing.
+  const short = new ToneFinder(rate, 1);
+  short.push(new Float32Array(600));
+  assert.equal(short.result(), undefined);
+});
+
+test("tone: the loop is shorter by its overlap and has no step where it wraps", () => {
+  const random = noise(3);
+  const samples = Float32Array.from({ length: 400 }, (_, i) => i / 400 + 0.001 * random()); // a ramp: the ends differ by ~1
+  const loop = loopTone(samples, 1, 50);
+  assert.equal(loop.length, 350);
+  assert.ok(Math.abs(loop[0]! - loop[349]!) < 0.05, "the wrap from the last frame to the first is smooth");
+  assert.deepEqual([...loop.subarray(50, 60)], [...samples.subarray(50, 60)]);
+  assert.equal(loopTone(samples, 1, 0), samples);
+});
+
+test("inserter: with room tone the pause holds the tone, looped, and the audio crossfades into it", () => {
+  const tone = Float32Array.from([0.1, 0.2, 0.3]);
+  const hard = cutAll(new Inserter([{ at: 2, frames: 7 }, { at: 4, frames: 2 }], 1, 0, tone), Float32Array.from([1, 1, 1, 1]), 3);
+  const close = (a: number[], b: number[]) => assert.deepEqual(a.map((x) => Math.round(x * 1000) / 1000), b);
+  close([...hard], [1, 1, 0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.1, 1, 1, 0.2, 0.3]);
+  // With a fade the audio is never silent next to the pause: what the fade takes away, the tone fills in.
+  const level = Float32Array.from({ length: 30 }, () => 0.2);
+  const faded = cutAll(new Inserter([{ at: 15, frames: 10 }], 1, 5, Float32Array.from({ length: 8 }, () => 0.2)), level, 4);
+  assert.equal(faded.length, 40);
+  for (const x of faded) assert.ok(x >= 0.19, `no dip toward silence (${x})`);
+});
+
+test("loudness: reads loudnorm's report and turns it into a gain", () => {
+  const report = 'size=N/A\n[Parsed_loudnorm_0 @ 0x1]\n{\n\t"input_i" : "-27.31",\n\t"input_tp" : "-9.02",\n\t"output_i" : "-24.1"\n}\n';
+  assert.equal(measuredLoudness(report), -27.31);
+  assert.equal(measuredLoudness('{ "input_i" : "-inf" }'), undefined, "silence has no loudness");
+  assert.equal(measuredLoudness('{ "input_i" : "-70.00" }'), undefined);
+  assert.equal(measuredLoudness("no report"), undefined);
+  assert.equal(targetLoudness(2), -16);
+  assert.equal(targetLoudness(1), -19);
+  assert.ok(Math.abs(levelGain(-27.31, -16)! - 11.31) < 1e-9);
+  assert.ok(Math.abs(levelGain(-12, -16)! + 4) < 1e-9, "loud audio is turned down");
+  assert.equal(levelGain(-16.05, -16), undefined, "close enough is left alone");
+  assert.equal(levelGain(-60, -16), 30, "the gain is capped");
+  assert.equal(levelGain(undefined, -16), undefined);
+});
+
+/** Integrated loudness and sample peak of a file, measured by ffmpeg. */
+function loudnessOf(path: string): { lufs: number; peak: number } {
+  const result = spawnSync("ffmpeg", ["-hide_banner", "-nostats", "-i", path, "-af", "loudnorm=print_format=json", "-f", "null", "-"]);
+  const channels = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=channels", "-of", "csv=p=0", path]).toString().trim());
+  let peak = 0;
+  for (const x of decode(path, channels)) peak = Math.max(peak, Math.abs(x));
+  return { lufs: measuredLoudness(result.stderr.toString())!, peak };
+}
+
+/** Speech-like test audio: bursts of a tone with pauses, over a steady bed of noise ("room tone"). */
+function writeSpeechLike(path: string, seconds: number, rate: number, channels: number, level: number, bed: number) {
+  const random = noise(11);
+  const samples = new Float32Array(seconds * rate * channels);
+  for (let i = 0; i < seconds * rate; i++) {
+    const speaking = (i / rate) % 2 < 1.2; // 1.2 s of "voice", 0.8 s of pause
+    for (let c = 0; c < channels; c++) {
+      samples[i * channels + c] = bed * random() + (speaking ? level * Math.sin((2 * Math.PI * 220 * i) / rate) : 0);
+    }
+  }
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "f32le", "-ar", String(rate), "-ac", String(channels), "-i", "pipe:0", "-c:a", "pcm_s24le", path],
+    { input: Buffer.from(samples.buffer) });
+}
+
+ffmpegTest("render: leveled output lands on the target loudness, mono and stereo, quiet and loud, without changing the length", async () => {
+  const rate = 44100;
+  for (const [channels, level] of [[1, 0.02], [2, 0.02], [1, 0.9]] as const) {
+    const input = join(dir, `level-in-${channels}-${level}.wav`);
+    writeSpeechLike(input, 12, rate, channels, level, 0.0005);
+    const before = loudnessOf(input).lufs;
+    const cuts = [{ start: 3.2, end: 4 }];
+    for (const format of ["wav", "mp3"] as const) {
+      const output = join(dir, `level-out-${channels}-${level}.${format}`);
+      await renderFile(input, output, cuts, format, { loudness: targetLoudness });
+      const after = loudnessOf(output);
+      const target = targetLoudness(channels);
+      assert.ok(Math.abs(after.lufs - target) <= 1, `${channels} ch at ${level}, ${format}: ${before} LUFS became ${after.lufs}, wanted ${target}`);
+      assert.ok(after.peak <= 1, `no clipping (${after.peak})`);
+      if (format === "wav") {
+        const frames = decode(output, channels).length / channels;
+        assert.ok(Math.abs(frames - (12 - 0.8) * rate) <= 2, `the limiter adds or drops no audio (${frames} frames)`);
+      }
+    }
+  }
+});
+
+ffmpegTest("render: a pause added with room tone holds the recording's background, not silence, and the rest is unchanged", async () => {
+  const rate = 44100;
+  const input = join(dir, "tone-in.wav");
+  const bed = 0.004;
+  writeSpeechLike(input, 8, rate, 1, 0.3, bed);
+  const inserts = [{ at: 5.5, duration: 2 }]; // inside the pause from 5.2 to 6 s
+  const plain = join(dir, "tone-plain.wav");
+  const filled = join(dir, "tone-filled.wav");
+  await renderFile(input, plain, [], "wav", { inserts });
+  await renderFile(input, filled, [], "wav", { inserts, roomTone: true });
+  const a = decode(plain, 1);
+  const b = decode(filled, 1);
+  assert.equal(a.length, b.length);
+  assert.ok(Math.abs(b.length / rate - 10) <= 2 / rate);
+  const from = Math.round(5.6 * rate);
+  const to = Math.round(7.4 * rate);
+  assert.equal(rms(a, from, to), 0, "without room tone the pause is digital silence");
+  const bedRms = rms(decode(input, 1), Math.round(5.25 * rate), Math.round(5.45 * rate));
+  const ratio = rms(b, from, to) / bedRms;
+  assert.ok(ratio > 0.7 && ratio < 1.4, `the pause is as loud as the room around it (${ratio.toFixed(2)}x)`);
+  // No dip or bump at the edges of the pause: every 20 ms around them is near the bed's level.
+  for (const edge of [5.5, 7.5]) {
+    for (let k = -3; k < 3; k++) {
+      const start = Math.round((edge + k * 0.02) * rate);
+      const r = rms(b, start, start + Math.round(0.02 * rate)) / bedRms;
+      assert.ok(r > 0.5 && r < 1.6, `level around ${edge}s stays even (${r.toFixed(2)}x at ${k})`);
+    }
+  }
+  assert.ok(maxStep(b, 1) < CLICK, "no clicks");
+  // Outside the pause and its fades the audio is the same as without room tone.
+  for (const i of [1000, Math.round(3 * rate), Math.round(9 * rate)]) assert.equal(b[i], a[i]);
 });
 
 ffmpegTest("render: a broken input fails with ffmpeg's message", async () => {

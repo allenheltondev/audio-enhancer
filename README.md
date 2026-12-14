@@ -274,7 +274,11 @@ and saves, plays and exports the same way. The waveform is computed in the brows
 read directly; FLAC and MP3 are decoded a couple of MB at a time, so an hour stays at a few hundred MB at
 most; other formats are decoded whole only up to 16 MB). If it cannot be drawn, the timeline still shows
 the words and edits.
-Export renders the edits to an MP3 or WAV with captions. It is built on the shared Ready, Set, Cloud
+Export renders the edits to an MP3 or WAV with captions. The file is leveled to a standard loudness
+(-16 LUFS for stereo, -19 for mono, which plays equally loud): one fixed gain from a measuring pass,
+with a peak limiter at -1.5 dBFS behind it and no compression. Added pauses are filled with the
+recording's own room tone (its quietest half second, looped) in place of digital silence; the player's
+preview of an added pause is still silent. It is built on the shared Ready, Set, Cloud
 design system and sign-in, [`@readysetcloud/ui`](https://www.npmjs.com/package/@readysetcloud/ui).
 Try it without AWS first, against an in-browser fake API and sign-in with sample audio:
 

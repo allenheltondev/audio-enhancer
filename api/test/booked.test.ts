@@ -20,19 +20,25 @@ test("booked: lists every page, newest first, forwarding the caller's token; sho
   const pages: Record<string, unknown> = {
     "": { content: [row("a", "Older post", "2026-01-05")], nextStartKey: "k1" },
     k1: { content: [], nextStartKey: "k2" }, // filtered out after the page limit: keep going
-    k2: { content: [row("b", "Newest post", "2026-11-30"), row("c", "Undated", null, { canonical_url: null })], nextStartKey: null },
+    k2: { content: [row("b", "Newest post", "2026-11-30"), row("c", "Undated", null, { canonical_url: null }),
+      row("d", "A draft", null, { status: "draft", canonical_url: null, updated_at: "2026-12-10T09:00:00Z" }),
+      row("e", "Scheduled", "2026-12-20", { status: "scheduled" }),
+      row("f", "Archived", "2026-12-01", { status: "archived" })], nextStartKey: null },
   };
   const { fetcher, requests } = fakeFetch((url) => ok(pages[url.searchParams.get("startKey") ?? ""]));
   const booked = createBookedClient("https://api.booked.example/", { fetch: fetcher });
   const posts = await booked.listPosts("Bearer id-token");
+  // Drafts and scheduled posts are listed, archived ones are not; a draft sorts by when it last changed.
   assert.deepEqual(posts, [
-    { contentId: "b", title: "Newest post", publishDate: "2026-11-30", url: "https://blog.example/b", slug: "b" },
-    { contentId: "a", title: "Older post", publishDate: "2026-01-05", url: "https://blog.example/a", slug: "a" },
-    { contentId: "c", title: "Undated", publishDate: null, url: null, slug: "c" },
+    { contentId: "e", title: "Scheduled", publishDate: "2026-12-20", url: "https://blog.example/e", slug: "e", status: "scheduled", updatedAt: null },
+    { contentId: "d", title: "A draft", publishDate: null, url: null, slug: "d", status: "draft", updatedAt: "2026-12-10T09:00:00Z" },
+    { contentId: "b", title: "Newest post", publishDate: "2026-11-30", url: "https://blog.example/b", slug: "b", status: "published", updatedAt: null },
+    { contentId: "a", title: "Older post", publishDate: "2026-01-05", url: "https://blog.example/a", slug: "a", status: "published", updatedAt: null },
+    { contentId: "c", title: "Undated", publishDate: null, url: null, slug: "c", status: "published", updatedAt: null },
   ]);
   assert.equal(requests.length, 3);
   assert.equal(requests[0]!.url.origin + requests[0]!.url.pathname, "https://api.booked.example/content");
-  assert.deepEqual(Object.fromEntries(requests[0]!.url.searchParams), { type: "blog", status: "published", limit: "500" });
+  assert.deepEqual(Object.fromEntries(requests[0]!.url.searchParams), { type: "blog", limit: "500" });
   assert.equal(requests[2]!.url.searchParams.get("startKey"), "k2");
   assert.ok(requests.every((r) => r.authorization === "Bearer id-token"));
 });
@@ -46,7 +52,7 @@ test("booked: paging stops at a cap even if Booked keeps returning a cursor", as
 test("booked: gets one post with its Markdown; a bare token gets the Bearer prefix", async () => {
   const { fetcher, requests } = fakeFetch(() => ok(row("p/1", "A post", "2026-02-02", { content_markdown: "# Hi" })));
   const post = await createBookedClient("https://b.example", { fetch: fetcher }).getPost("raw-token", "p/1");
-  assert.deepEqual(post, { contentId: "p/1", title: "A post", publishDate: "2026-02-02", url: "https://blog.example/p/1", slug: null, markdown: "# Hi" });
+  assert.deepEqual(post, { contentId: "p/1", title: "A post", publishDate: "2026-02-02", url: "https://blog.example/p/1", slug: null, status: "published", updatedAt: null, markdown: "# Hi" });
   assert.equal(requests[0]!.url.pathname, "/content/p%2F1");
   assert.equal(requests[0]!.authorization, "Bearer raw-token");
 });

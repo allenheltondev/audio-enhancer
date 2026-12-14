@@ -80,7 +80,7 @@ export function PostLink({ api, track, setPost, proofread, proofreadPending }: P
 
 const formatDay = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
-/** A modal list of the user's published posts, filtered by title as they type. */
+/** A modal list of the user's posts, drafts included, filtered by title as they type. */
 export function PostPicker({ api, current, heading = "Link a blog post", onClose, onPick }: {
   api: ApiClient; current?: string; heading?: string; onClose(): void; onPick(post: BlogPost): Promise<void> | void;
 }) {
@@ -121,7 +121,7 @@ export function PostPicker({ api, current, heading = "Link a blog post", onClose
         <Button variant="ghost" size="sm" aria-label="Close" onClick={onClose}><CloseIcon /></Button>
       </div>
       <div className="post-picker-body">
-        <Input label="Search your published posts" type="search" value={query} autoFocus placeholder="Title"
+        <Input label="Search your posts" type="search" value={query} autoFocus placeholder="Title"
           onChange={(e) => setQuery(e.target.value)} disabled={!posts} />
         {loadError ? (
           <>
@@ -138,7 +138,11 @@ export function PostPicker({ api, current, heading = "Link a blog post", onClose
               <li key={post.contentId}>
                 <button type="button" className="post-option" disabled={!!linking} aria-current={post.contentId === current || undefined}
                   onClick={() => void pick(post)}>
-                  <span className="post-option-title">{post.title}</span>
+                  <span className="post-option-title">
+                    {post.title}
+                    {post.status === "draft" && <span className="post-status">Draft</span>}
+                    {post.status === "scheduled" && <span className="post-status">Scheduled</span>}
+                  </span>
                   <span className="post-option-meta">
                     {linking === post.contentId ? <Spinner /> : post.contentId === current ? "Linked" : post.publishDate ? formatDay(post.publishDate) : ""}
                   </span>
@@ -147,7 +151,7 @@ export function PostPicker({ api, current, heading = "Link a blog post", onClose
             ))}
           </ul>
         ) : (
-          <p className="job-state">{posts!.length ? "No post titles match." : "No published blog posts in Booked yet."}</p>
+          <p className="job-state">{posts!.length ? "No post titles match." : "No blog posts in Booked yet."}</p>
         )}
         {linkError && <Alert variant="error">{linkError}</Alert>}
       </div>

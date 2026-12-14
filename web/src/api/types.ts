@@ -92,10 +92,11 @@ export interface PostScript {
   markdown?: string;
 }
 
-/** A published blog post in Booked. */
+/** A blog post in Booked: a draft, a scheduled post or a published one. */
 export interface BlogPost extends LinkedPost {
   /** YYYY-MM-DD */
   publishDate: string | null;
+  status?: "draft" | "scheduled" | "published";
 }
 
 export type ExportFormat = "mp3" | "wav";
@@ -194,7 +195,7 @@ export interface ApiClient {
   revertProofread(trackId: string): Promise<Track>;
   /** Puts back what Transcribe heard for the given corrected words. Word indices do not change. */
   revertCorrections(trackId: string, indices: number[]): Promise<Track>;
-  /** Published blog posts in Booked, newest first. */
+  /** Blog posts in Booked that are not archived, drafts included, newest first. */
   listPosts(): Promise<BlogPost[]>;
   /** What a narrator reads from a post: its text without code, images and markup, paragraphs separated by blank lines. */
   getPostScript(contentId: string): Promise<PostScript>;

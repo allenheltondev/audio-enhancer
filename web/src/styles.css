@@ -245,6 +245,7 @@
   .post-option:disabled { cursor: default; }
   .post-option[aria-current] .post-option-title { color: rgb(var(--primary-700)); }
   .post-option-title { font-weight: 600; font-size: 0.9375rem; }
+  .post-status { margin-left: 0.5rem; padding: 0.0625rem 0.4375rem; border-radius: var(--radius-full); background: rgb(var(--muted)); color: rgb(var(--muted-foreground)); font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; vertical-align: 0.1em; }
   .post-option-meta { flex: none; color: rgb(var(--muted-foreground)); font-size: 0.8125rem; white-space: nowrap; }
 
   /* ---------- Transcript ---------- */

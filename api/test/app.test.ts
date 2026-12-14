@@ -778,8 +778,8 @@ const postRoute = "PUT /tracks/{trackId}/post";
 const unlinkRoute = "DELETE /tracks/{trackId}/post";
 const scriptKey = "transcripts/alice/track-1/script.json";
 const POSTS: BlogPostWithText[] = [
-  { contentId: "c-2", title: "Studio sound at home", publishDate: "2026-11-02", url: "https://blog.example/studio", slug: "studio", markdown: "# Studio sound\n\nA **quiet** room, and [a mic](https://x.example).\n\n```sh\nffmpeg -i in.wav\n```" },
-  { contentId: "c-1", title: "Only code", publishDate: "2026-10-01", url: null, slug: null, markdown: "```\nnothing to read\n```" },
+  { contentId: "c-2", title: "Studio sound at home", publishDate: "2026-11-02", status: "draft", url: "https://blog.example/studio", slug: "studio", markdown: "# Studio sound\n\nA **quiet** room, and [a mic](https://x.example).\n\n```sh\nffmpeg -i in.wav\n```" },
+  { contentId: "c-1", title: "Only code", publishDate: "2026-10-01", status: "published", url: null, slug: null, markdown: "```\nnothing to read\n```" },
 ];
 
 /** A world with Booked turned on; `failWith` makes every Booked call fail. */

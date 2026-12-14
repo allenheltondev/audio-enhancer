@@ -36,6 +36,7 @@ const BOOKED_REFUSES_KEY = "mock.bookedRefuses";
 const POSTS: BlogPost[] = [
   { contentId: "post-home-studio", title: "How to make a home recording sound like a studio", publishDate: "2026-11-18",
     url: "https://blog.example.com/home-recording-studio-sound" },
+  { contentId: "post-draft", title: "Narrating my own blog posts, start to finish", publishDate: null, url: null, status: "draft" },
   { contentId: "post-cost-traps", title: "Serverless cost traps I keep falling into", publishDate: "2026-10-02", url: "https://blog.example.com/serverless-cost-traps" },
   { contentId: "post-weekend", title: "What I learned shipping a side project in a weekend", publishDate: "2026-08-14", url: "https://blog.example.com/weekend-project" },
   { contentId: "post-events", title: "Event-driven architecture without the buzzwords", publishDate: "2026-06-30", url: null },

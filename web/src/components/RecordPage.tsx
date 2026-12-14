@@ -11,7 +11,7 @@ import { useRecorder } from "../recorder/useRecorder";
 import { Waveform, type WaveformHandle } from "../recorder/Waveform";
 import { trackHref } from "../router";
 import { formatTime } from "../transcript/timeline";
-import { BackIcon, CheckIcon, DownloadIcon, MicIcon, PauseIcon, PlayIcon, RestoreIcon, UploadIcon } from "./icons";
+import { BackIcon, CheckIcon, CloseIcon, DownloadIcon, MicIcon, PauseIcon, PlayIcon, UploadIcon } from "./icons";
 
 export function RecordPage({ api, contentId }: { api: ApiClient; contentId?: string }) {
   const [post, setPost] = useState<PostScript>();
@@ -59,7 +59,12 @@ export function RecordPage({ api, contentId }: { api: ApiClient; contentId?: str
     if (file) setTake({ file, url: URL.createObjectURL(file) });
     else recorder.discard();
   };
-  const again = () => { setTake(undefined); setUploadError(undefined); setPlaying(false); setPlayed(0); wave.current?.clear(); recorder.discard(); };
+  // Back to a clean slate: nothing is recording until the red button is pressed again. A take long
+  // enough to be real work asks first; an accidental one just goes.
+  const again = () => {
+    if (recorder.seconds >= 10 && !window.confirm("Discard this take? It can't be brought back.")) return;
+    setTake(undefined); setUploadError(undefined); setPlaying(false); setPlayed(0); wave.current?.clear(); recorder.discard();
+  };
   const upload = () => {
     if (!take) return;
     audio.current?.pause();
@@ -95,7 +100,7 @@ export function RecordPage({ api, contentId }: { api: ApiClient; contentId?: str
 
   const micLabel = recorder.microphones.find((mic) => mic.deviceId === recorder.deviceId)?.label
     ?? (state === "starting" ? "Opening the microphone…" : state === "blocked" ? "No microphone" : "Default microphone");
-  const status = take ? "Take" : state === "recording" ? "Rec" : state === "paused" ? "Paused" : state === "ready" ? "Ready" : state === "blocked" ? "No mic" : "…";
+  const status = take ? "Take" : state === "recording" ? "Rec" : state === "paused" ? "Paused" : state === "ready" ? "Not recording" : state === "blocked" ? "No mic" : "…";
   const uploading = progress !== undefined;
 
   return (
@@ -188,12 +193,15 @@ export function RecordPage({ api, contentId }: { api: ApiClient; contentId?: str
                 <>
                   {uploadError && <span className="console-clip" role="alert" title={uploadError}>Upload failed</span>}
                   <a className="console-link" href={take.url} download={take.file.name} title="Save a copy of the take to this computer"><DownloadIcon size={16} /><span>Save</span></a>
-                  <button type="button" className="console-link" onClick={again}><RestoreIcon size={16} /><span>Redo</span></button>
+                  <button type="button" className="console-link" onClick={again} title="Throw this take away and start from a clean slate"><CloseIcon size={16} /><span>Discard</span></button>
                   <button type="button" className="console-go" onClick={upload}><UploadIcon size={18} /> {uploadError ? "Try again" : "Upload and enhance"}</button>
                 </>
               )
             ) : live ? (
-              <span className="console-hint"><kbd>Space</kbd> {state === "recording" ? "to pause" : "to resume"}</span>
+              <>
+                <span className="console-hint"><kbd>Space</kbd> {state === "recording" ? "to pause" : "to resume"}</span>
+                <button type="button" className="console-link" onClick={again} title="Stop and throw this take away"><CloseIcon size={16} /><span>Discard</span></button>
+              </>
             ) : null}
           </div>
         </div>

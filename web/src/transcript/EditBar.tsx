@@ -13,11 +13,13 @@ interface Props {
   notice?: string;
   saveState: SaveState;
   retrySave(): void;
+  /** Shown at the end of the bar, which stays in view while the transcript scrolls. */
+  actions?: React.ReactNode;
 }
 
 const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
 
-export function EditBar({ canUndo, canRedo, undo, redo, notice, saveState, retrySave }: Props) {
+export function EditBar({ canUndo, canRedo, undo, redo, notice, saveState, retrySave, actions }: Props) {
   return (
     <div className="edit-bar" role="toolbar" aria-label="Edit transcript">
       <Button variant="ghost" size="sm" className="icon-button" onClick={undo} disabled={!canUndo} aria-label="Undo" title={`Undo (${mod}Z)`}><UndoIcon /></Button>
@@ -29,8 +31,9 @@ export function EditBar({ canUndo, canRedo, undo, redo, notice, saveState, retry
           : saveState === "failed" ? (
             <span className="edit-failed"><AlertIcon size={14} /> Couldn't save.
               <Button variant="ghost" size="sm" onClick={retrySave}>Retry</Button></span>
-          ) : !notice && <span className="edit-hint">Select words, then press Delete to cut them.</span>}
+          ) : !notice && <span className="edit-hint">Click a word or select several, then press Delete to cut.</span>}
       </span>
+      {actions}
     </div>
   );
 }

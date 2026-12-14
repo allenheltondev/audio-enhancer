@@ -77,7 +77,7 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
     return solo || all.size < 2 ? new Map<string, string>() : all;
   }, [words, solo]);
   const container = useRef<HTMLDivElement>(null);
-  const { detached, follow, resume } = useFollowScroll(container, activeIndex, playing);
+  const { detached, follow, resume, settle } = useFollowScroll(container, activeIndex, playing);
   // Seeking from the timeline brings the transcript to the active word.
   const revealed = useRef(reveal);
   useEffect(() => {
@@ -133,12 +133,16 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
       selectWords(container.current!, first, last);
       return;
     }
-    resume();
+    // A click plays from the word and picks it, so Delete (or the toolbar) cuts it without a
+    // double-click. The word is under the pointer, so the page stays where it is.
+    settle();
     onWordClick(i);
+    selectWords(container.current!, i, i);
   }
 
   const edit = (action: "delete" | "restore") => {
     if (!selection.range) return;
+    settle(); // the playhead may jump over the new cut: no scrolling in the middle of editing
     onEdit(action, selection.range.first, selection.range.last);
     getSelection()?.removeAllRanges();
   };
@@ -603,6 +607,9 @@ function toolbarPosition(root: HTMLElement, first: number): { top: number; left:
 function useFollowScroll(container: React.RefObject<HTMLElement | null>, activeIndex: number, playing: boolean) {
   const [detached, setDetached] = useState(false);
   const userScrolled = useRef(false);
+  // After a click or an edit in the transcript the page holds still: following only scrolls again
+  // once the active word has actually left the view.
+  const settled = useRef(false);
 
   useEffect(() => {
     // Scrolling or keys in the docked player and timeline do not move the page.
@@ -636,6 +643,10 @@ function useFollowScroll(container: React.RefObject<HTMLElement | null>, activeI
       return;
     }
     const band = bottom - top;
+    if (settled.current && !force) {
+      if (visible) return;
+      settled.current = false;
+    }
     const comfortable = rect.top >= top + band * 0.15 && rect.bottom <= bottom - band * 0.3;
     if (!comfortable || force) {
       window.scrollTo({ top: window.scrollY + rect.top - (top + band * 0.35), behavior: "smooth" });
@@ -656,5 +667,7 @@ function useFollowScroll(container: React.RefObject<HTMLElement | null>, activeI
     resume();
     if (activeIndex >= 0) scrollTo(activeIndex, true);
   };
-  return { detached, follow, resume };
+  /** Follow playback, but leave the page where it is while the active word is still in view. */
+  const settle = () => { resume(); settled.current = true; };
+  return { detached, follow, resume, settle };
 }

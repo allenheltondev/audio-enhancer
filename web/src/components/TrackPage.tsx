@@ -175,7 +175,10 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                       <EditBar canUndo={edits.canUndo} canRedo={edits.canRedo}
                         undo={() => { setNotice(undefined); undo(); }} redo={() => { setNotice(undefined); redo(); }}
                         notice={notice}
-                        saveState={edits.saveState} retrySave={edits.retrySave} />
+                        saveState={edits.saveState} retrySave={edits.retrySave}
+                        actions={track.publishEnabled && track.rawUrl && <PublishButton size="sm" track={track} pending={!!pending.publish} unsaved={edits.saveState === "saving" || edits.saveState === "failed"}
+                          outdated={outdated} publish={() => void run("publish") /* the panel is at the top of the page: leave the view alone */}
+                          open={(p) => { setPanel(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
@@ -264,20 +267,20 @@ function needsAttention(track: Track): Panel | undefined {
 }
 
 /** The last step of a session, always in reach: publishes, or leads to what is missing before it can. */
-function PublishButton({ track, pending, unsaved, outdated, publish, open }: {
-  track: Track; pending: boolean; unsaved: boolean; outdated: boolean; publish(): void; open(panel: Panel): void;
+function PublishButton({ track, pending, unsaved, outdated, publish, open, size }: {
+  size?: "sm"; track: Track; pending: boolean; unsaved: boolean; outdated: boolean; publish(): void; open(panel: Panel): void;
 }) {
   const state = track.publication?.status;
   if (!track.post || !track.publishName) {
-    return <Button variant="secondary" onClick={() => open("post")} title="The published file is named after the post"><LinkIcon /> Link a post to publish</Button>;
+    return <Button size={size} variant="secondary" onClick={() => open("post")} title="The published file is named after the post"><LinkIcon /> Link a post to publish</Button>;
   }
   if (state === "DONE" && !outdated) {
-    return <Button variant="secondary" onClick={() => open("export")} title={`Published as ${track.publication!.name}`}><CheckIcon /> Published</Button>;
+    return <Button size={size} variant="secondary" onClick={() => open("export")} title={`Published as ${track.publication!.name}`}><CheckIcon /> Published</Button>;
   }
   const busy = pending || state === "PENDING";
   const blocked = unsaved || track.status === "ENHANCING" || (track.export?.status === "RUNNING" && state !== "PENDING");
   return (
-    <Button loading={busy} disabled={blocked} onClick={publish}
+    <Button size={size} loading={busy} disabled={blocked} onClick={publish}
       title={track.status === "ENHANCING" ? "Enhancement is still running" : blocked ? "Waiting for your edits to save or the running export to finish" : `Publish as ${track.publishName}`}>
       {!busy && <UploadIcon />} {state === "PENDING" ? "Publishing" : state === "DONE" ? "Publish again" : "Publish"}
     </Button>

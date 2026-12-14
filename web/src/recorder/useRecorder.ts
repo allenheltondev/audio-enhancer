@@ -27,8 +27,11 @@ export interface Recorder {
   seconds: number;
   /** Whether the input hit full scale since recording started (or since the meter was last reset). */
   clipped: boolean;
-  /** Receives the meter position (0 to 1) for every batch of audio, without a React render. */
-  onLevel(listener: (position: number) => void): void;
+  /**
+   * Receives every batch of audio (about eleven a second) without a React render: its peak, where that
+   * sits on the meter (0 to 1), and whether the batch went into the take.
+   */
+  onLevel(listener: (peak: number, position: number, kept: boolean) => void): void;
   start(): void;
   pause(): void;
   resume(): void;
@@ -66,7 +69,7 @@ export function useRecorder(post?: { contentId: string; title: string }): Record
   const [attempt, setAttempt] = useState(0);
 
   const stateRef = useRef<RecorderState>("starting");
-  const level = useRef<(position: number) => void>(() => {});
+  const level = useRef<(peak: number, position: number, kept: boolean) => void>(() => {});
   const rate = useRef(48000);
   /** The whole take, for the final file. */
   const parts = useRef<ArrayBuffer[]>([]);
@@ -95,8 +98,9 @@ export function useRecorder(post?: { contentId: string; title: string }): Record
 
   const onSamples = useCallback((samples: Float32Array) => {
     const peak = peakOf(samples);
-    level.current(meterPosition(peak));
-    if (stateRef.current !== "recording") return;
+    const kept = stateRef.current === "recording";
+    level.current(peak, meterPosition(peak), kept);
+    if (!kept) return;
     if (peak >= 0.999) setClipped(true);
     const pcm = toPcm16(samples);
     parts.current.push(pcm.buffer as ArrayBuffer);
@@ -113,11 +117,19 @@ export function useRecorder(post?: { contentId: string; title: string }): Record
     let closed = false;
     let stream: MediaStream | undefined;
     let context: AudioContext | undefined;
-    const listDevices = async () => {
+    /** Lists the microphones and returns the listed id of the device `used` names. */
+    const listDevices = async (used?: string): Promise<string | undefined> => {
       const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput" && d.deviceId);
       // Windows lists "Default" and "Communications" aliases of real devices; the real ones are enough.
       const real = devices.filter((d) => d.deviceId !== "default" && d.deviceId !== "communications");
-      if (!closed) setMicrophones((real.length ? real : devices).map((d, n) => ({ deviceId: d.deviceId, label: d.label.replace(/^Microphone \((.+)\)$/, "$1") || `Microphone ${n + 1}` })));
+      const listed = real.length ? real : devices;
+      if (!closed) setMicrophones(listed.map((d, n) => ({ deviceId: d.deviceId, label: d.label.replace(/^Microphone \((.+)\)$/, "$1") || `Microphone ${n + 1}` })));
+      if (used === undefined) return undefined;
+      if (listed.some((d) => d.deviceId === used)) return used;
+      // Opened through an alias ("default"): show the real device behind it, which shares its group.
+      const alias = devices.find((d) => d.deviceId === used) ?? devices.find((d) => d.deviceId === "default");
+      const behind = alias ? listed.find((d) => d.groupId && d.groupId === alias.groupId) : undefined;
+      return (behind ?? listed[0])?.deviceId ?? used;
     };
     const open = async () => {
       if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") {
@@ -147,10 +159,9 @@ export function useRecorder(post?: { contentId: string; title: string }): Record
       silent.gain.value = 0;
       context.createMediaStreamSource(stream).connect(node).connect(silent).connect(context.destination);
       await context.resume();
-      const used = stream.getAudioTracks()[0]?.getSettings().deviceId ?? "";
-      await listDevices();
+      const used = await listDevices(stream.getAudioTracks()[0]?.getSettings().deviceId ?? "");
       if (closed) return;
-      setDeviceId(used);
+      setDeviceId(used ?? "");
       setProblem(undefined);
       set("ready");
     };

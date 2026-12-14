@@ -276,7 +276,8 @@ read directly; FLAC and MP3 are decoded a couple of MB at a time, so an hour sta
 most; other formats are decoded whole only up to 16 MB). If it cannot be drawn, the timeline still shows
 the words and edits.
 Recordings can be made in the app (`#/record`, or `#/record/<contentId>` to narrate a post, which shows
-its text to read): pick the microphone, watch the level, pause and resume. The microphone is opened raw
+its text to read). The recorder is a console docked to the bottom of the window: a live waveform, one
+record button, the time, a level meter and the microphone as a chip; after a take it plays it back and uploads it. The microphone is opened raw
 (the browser's echo cancellation, noise suppression and automatic gain are off) and the take is a 16-bit
 mono WAV, saved to IndexedDB every few seconds so a closed tab does not lose it; the recordings page
 offers an unfinished take for upload.

@@ -284,8 +284,18 @@ decided on (`narrated.seq` on the track), so a slow enhancement check cannot rep
 meanwhile and two link changes cannot interleave: the loser reads the track again and decides again. The events
 are built from the row as committed and saved on the track (`outbox`) in the same write. They are sent right
 after; what could not be sent stays and goes out the next time the recording is read or changed, in order. Booked
-ignores a repeat. Booked's side is `functions/narration-updated` in content-tracking. Both stacks must be in the
-same account and region.
+ignores a repeat. A reload after losing a turn is a consistent read.
+
+A request to publish has its own id (`publication.jobId`) and names the export it waits for
+(`publication.exportId`). When that export is ready, the first look at the track claims the publication
+(`publication.claim`) and only it copies the file and records the outcome. Other looks leave it alone, and a copy
+that finishes after its publication was replaced records nothing. A claim older than two minutes belonged to a
+request that died, and the next look takes it over.
+
+Booked's side is `functions/narration-updated` in content-tracking. Both stacks must be in the same account and
+region. **Deploy Booked's stack first.** An event is forgotten here once EventBridge accepts it, and the bus
+accepts events no rule matches, so one sent before Booked's rule exists is lost. Linking the post again on the
+recording repeats its state.
 
 The web app links back: a linked post has "Open in Booked", and the header's app switcher lists Booked. The
 address is this app's own with `booked` for `audio` (`audio.<domain>` to `booked.<domain>`); set

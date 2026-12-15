@@ -85,8 +85,9 @@ const deps: Deps = {
         throw cause;
       }
     },
-    async get(userId, trackId) {
-      return (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, trackId } }))).Item as Track | undefined;
+    async get(userId, trackId, options) {
+      return (await db.send(new GetCommand({ TableName: TABLE, Key: { userId, trackId }, ConsistentRead: options?.consistent === true })))
+        .Item as Track | undefined;
     },
     async list(userId) {
       const result = await db.send(new QueryCommand({ TableName: TABLE, KeyConditionExpression: "userId = :u",

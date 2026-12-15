@@ -76,6 +76,18 @@ export interface LinkedPost { contentId: string; title: string; url: string | nu
 export interface Publication {
   /** PENDING: waiting for the MP3 export it started (or found running) to finish. */
   status: "PENDING" | "DONE" | "FAILED";
+  /**
+   * One request to publish. Only the request that is still the track's publication may finish or fail it, so one
+   * that was overtaken cannot write over the request that came after it. Missing on those saved before it was kept.
+   */
+  jobId?: string;
+  /** The export a PENDING publication waits for. It publishes that export and no other. */
+  exportId?: string;
+  /**
+   * Held by the one request that is copying a PENDING publication's file, so two looks at the track do not both
+   * copy and report it. A claim older than CLAIM_STALE_MS belonged to a request that died and can be taken over.
+   */
+  claim?: { id: string; at: string };
   /** The file name: the post's slug with underscores for hyphens, as MP3. */
   name: string;
   /** The Booked post the file is published for: the one linked when publishing started, whatever is linked when it ends. */
@@ -105,6 +117,9 @@ export interface TrackExport {
 
 /** What the API asks the export worker to do. The worker reads everything else from the track. */
 export interface ExportJob { userId: string; trackId: string; exportId: string }
+
+/** A copy claimed longer ago than this has lost its request: the API's functions time out long before. */
+export const CLAIM_STALE_MS = 2 * 60 * 1000;
 
 /** A RUNNING export older than this has lost its worker (which times out after 15 minutes). */
 export const EXPORT_STALE_MS = 20 * 60 * 1000;
@@ -138,7 +153,8 @@ export interface Deps {
      * returns the row as committed. Undefined when the seq has moved on and nothing was written.
      */
     patchIf(track: Track, fields: Partial<Track>, seq: number | undefined): Promise<Track | undefined>;
-    get(userId: string, trackId: string): Promise<Track | undefined>;
+    /** `consistent` reads the row as last written, for deciding again after a guarded write lost. */
+    get(userId: string, trackId: string, options?: { consistent?: boolean }): Promise<Track | undefined>;
     list(userId: string): Promise<Track[]>;
   };
   storage: {
@@ -274,23 +290,29 @@ async function flushNarration(deps: Pick<Deps, "narration" | "tracks">, track: T
  * loser reads the track again and decides again. The updates for Booked describe the row as committed, carry the
  * time saved with it, and are saved in the same write, so a failed send is repeated instead of lost. Posts told:
  * the one linked before, the one linked after, and any in `also` (the post a file was published for).
+ *
+ * `quiet` is for a step Booked has nothing to learn from (a publication starting, being claimed or failing): it
+ * takes its turn among these changes the same way, and tells no post.
  */
-async function narrate(deps: Deps, track: Track, change: (current: Track) => Partial<Track> | undefined, also: string[] = []): Promise<Track> {
+async function narrate(
+  deps: Deps, track: Track, change: (current: Track) => Partial<Track> | undefined, also: string[] = [], { quiet = false } = {},
+): Promise<Track> {
   let current = track;
   for (let attempt = 0; attempt < 5; attempt++) {
     const fields = change(current);
     if (!fields) return current;
     const next = { ...current, ...fields };
-    const at = stampAfter(deps.now(), current.narrated?.at);
+    const at = quiet && current.narrated ? current.narrated.at : stampAfter(deps.now(), current.narrated?.at);
     const posts = [...new Set([current.post?.contentId, next.post?.contentId, ...also].filter((id): id is string => !!id))];
     // A recording with no audio yet is not a narration: Booked hears of it once the upload has landed.
-    const updates = next.status === "UPLOADING" ? [] : posts.map((contentId) => narrationUpdate(next, contentId, at));
+    const updates = quiet || next.status === "UPLOADING" ? [] : posts.map((contentId) => narrationUpdate(next, contentId, at));
     const outbox = [...(current.outbox ?? []), ...updates].slice(-MAX_OUTBOX);
     const committed = await deps.tracks.patchIf(current, {
       ...fields, narrated: { seq: (current.narrated?.seq ?? 0) + 1, at }, ...(outbox.length ? { outbox } : {}),
     }, current.narrated?.seq);
     if (committed) return flushNarration(deps, committed);
-    const stored = await deps.tracks.get(track.userId, track.trackId);
+    // Read as last written: a read that may lag would show the seq that just lost, and lose again.
+    const stored = await deps.tracks.get(track.userId, track.trackId, { consistent: true });
     if (!stored) throw new Error("The track was deleted while it was being changed.");
     current = stored;
   }
@@ -517,13 +539,13 @@ async function refreshExport(deps: Deps, track: Track): Promise<Track> {
 }
 
 /** Renders the saved edits in the background. Throws if the worker cannot be started, after marking the export FAILED. */
-async function startExport(deps: Deps, track: Track, format: ExportFormat, source: ExportSource, fields: Partial<Track> = {}): Promise<Track> {
+async function startExport(deps: Deps, track: Track, format: ExportFormat, source: ExportSource): Promise<Track> {
   const exportId = deps.newId();
   const started: TrackExport = {
     exportId, status: "RUNNING", format, source, startedAt: deps.now(),
     audioKey: `exports/${track.userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: editsDigest(track.cuts ?? [], track.inserts ?? []),
   };
-  const updated = await deps.tracks.patch(track, { ...fields, export: started });
+  const updated = await deps.tracks.patch(track, { export: started });
   try {
     await deps.exporter.start({ userId: track.userId, trackId: track.trackId, exportId });
   } catch (startError) {
@@ -544,20 +566,71 @@ export function publishName(post: LinkedPost): string | undefined {
   return slug && /^[a-z0-9][a-z0-9-]{0,199}$/.test(slug) ? `${slug.replaceAll("-", "_")}.mp3` : undefined;
 }
 
-/** Copies the finished export to the public bucket and records the outcome. */
-async function finishPublication(deps: Deps, track: Track, name: string, contentId: string | undefined): Promise<Track> {
-  const done = track.export!;
-  let publication: Publication;
+/** Whether the track's publication is still this request, waiting. */
+const stillPending = (current: Track, job: Publication): current is Track & { publication: Publication } =>
+  current.publication?.status === "PENDING" && current.publication.jobId === job.jobId;
+
+/** Whether a request is copying the publication's file right now. */
+const claimed = (deps: Deps, publication: Publication) =>
+  !!publication.claim && Date.parse(deps.now()) - Date.parse(publication.claim.at) <= CLAIM_STALE_MS;
+
+/** The MP3 a pending publication can publish: its own export, finished. */
+const exportFor = (track: Track, pending: Publication) =>
+  track.export?.status === "READY" && track.export.format === "mp3" && (!pending.exportId || track.export.exportId === pending.exportId)
+    ? track.export : undefined;
+
+/**
+ * Records a request to publish the given export, unless one is already waiting. Returns the track as stored;
+ * the caller's request is the publication only when it carries the returned job id.
+ */
+async function requestPublication(deps: Deps, track: Track, name: string, post: LinkedPost, exportId: string): Promise<Track> {
+  const jobId = deps.newId();
+  return narrate(deps, track, (current) => current.publication?.status === "PENDING" ? undefined
+    : { publication: { status: "PENDING", jobId, name, contentId: post.contentId, exportId } }, [], { quiet: true });
+}
+
+/** Fails a waiting publication, unless it has been replaced, finished, or is being copied. */
+function failPublication(deps: Deps, track: Track, job: Publication, error: string): Promise<Track> {
+  return narrate(deps, track, (current) => {
+    if (!stillPending(current, job) || claimed(deps, current.publication)) return undefined;
+    const { claim: _claim, ...rest } = current.publication;
+    return { publication: { ...rest, status: "FAILED", error } };
+  }, [], { quiet: true });
+}
+
+/**
+ * Copies a waiting publication's finished export to the public bucket and records the outcome.
+ *
+ * Several looks at the track can find the same publication ready. One of them claims it, and only that one copies
+ * the file, and only while it still holds the claim does it record the result. The others leave the track as it is.
+ * So a request that was overtaken never writes over the publication that came after it.
+ */
+async function finishPublication(deps: Deps, track: Track): Promise<Track> {
+  const job = track.publication;
+  if (job?.status !== "PENDING") return track;
+  const claimId = deps.newId();
+  const held = await narrate(deps, track, (current) => {
+    if (!stillPending(current, job) || !exportFor(current, current.publication) || claimed(deps, current.publication)) return undefined;
+    return { publication: { ...current.publication, claim: { id: claimId, at: deps.now() } } };
+  }, [], { quiet: true });
+  const pending = held.publication;
+  if (pending?.claim?.id !== claimId) return held;
+  const holds = (current: Track) => current.publication?.status === "PENDING" && current.publication.claim?.id === claimId;
+  const done = exportFor(held, pending)!;
+  const contentId = pendingContent(held, pending);
+  const { claim: _claim, exportId: _exportId, ...kept } = pending;
+  let url: string;
   try {
-    const url = await deps.publisher!.publish(done.audioKey, name, EXPORT_TYPES.mp3);
-    publication = { status: "DONE", name, url, publishedAt: deps.now(), cutsDigest: done.cutsDigest, ...(contentId ? { contentId } : {}) };
+    url = await deps.publisher!.publish(done.audioKey, pending.name, EXPORT_TYPES.mp3);
   } catch (cause) {
     console.error(cause);
     const message = (cause instanceof Error ? cause.message : String(cause)).replace(/\s+/g, " ").trim().slice(0, 300);
-    return deps.tracks.patch(track, { publication: { ...track.publication, status: "FAILED", name, error: `The file could not be copied to the public bucket: ${message}` } });
+    return narrate(deps, held, (current) => holds(current)
+      ? { publication: { ...kept, status: "FAILED", error: `The file could not be copied to the public bucket: ${message}` } } : undefined, [], { quiet: true });
   }
+  const publication: Publication = { ...kept, status: "DONE", url, publishedAt: deps.now(), cutsDigest: done.cutsDigest, ...(contentId ? { contentId } : {}) };
   // The file is public for the post it was started for. That post is told, whatever the recording is linked to now.
-  return narrate(deps, track, () => ({ publication }), contentId ? [contentId] : []);
+  return narrate(deps, held, (current) => (holds(current) ? { publication } : undefined), contentId ? [contentId] : []);
 }
 
 /** The post a pending publication is for. One started before publications named their post goes by its file name. */
@@ -568,10 +641,13 @@ const pendingContent = (track: Track, pending: Publication) =>
 async function refreshPublication(deps: Deps, track: Track): Promise<Track> {
   const pending = track.publication;
   if (pending?.status !== "PENDING") return track;
-  if (!deps.publisher) return deps.tracks.patch(track, { publication: { ...pending, status: "FAILED", error: "Publishing is not set up." } });
-  if (track.export?.status === "READY" && track.export.format === "mp3") return finishPublication(deps, track, pending.name, pendingContent(track, pending));
+  if (!deps.publisher) return failPublication(deps, track, pending, "Publishing is not set up.");
+  if (pending.exportId && track.export?.exportId !== pending.exportId) {
+    return failPublication(deps, track, pending, "The export it was waiting for was replaced. Publish again.");
+  }
+  if (exportFor(track, pending)) return finishPublication(deps, track);
   if (track.export?.status === "RUNNING") return track;
-  return deps.tracks.patch(track, { publication: { ...pending, status: "FAILED", error: "The export failed. Trying again often works." } });
+  return failPublication(deps, track, pending, "The export failed. Trying again often works.");
 }
 
 const EXPORT_TYPES: Record<ExportFormat, string> = { mp3: "audio/mpeg", wav: "audio/wav" };
@@ -795,12 +871,11 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const digest = editsDigest(track.cuts ?? [], track.inserts ?? []);
       // An MP3 of the edits as they are now, from the best audio there is, can be published as it is.
       const usable = latest?.format === "mp3" && latest.source === source && latest.cutsDigest === digest;
-      if (usable && latest.status === "READY") return json(200, { track: await view(deps, await finishPublication(deps, track, name, track.post.contentId)) });
-      if (latest?.status === "RUNNING") {
-        if (!usable) return error(409, "An export is running. Publish when it has finished.");
-        return json(202, { track: await view(deps, await deps.tracks.patch(track, { publication: { status: "PENDING", name, contentId: track.post.contentId } })) });
-      }
-      return json(202, { track: await view(deps, await startExport(deps, track, "mp3", source, { publication: { status: "PENDING", name, contentId: track.post.contentId } })) });
+      if (latest?.status === "RUNNING" && !usable) return error(409, "An export is running. Publish when it has finished.");
+      const rendering = usable && latest.status !== "FAILED" ? track : await startExport(deps, track, "mp3", source);
+      // Ready already: it is published now. Otherwise the next look at the track publishes it once the export is.
+      const requested = await refreshPublication(deps, await requestPublication(deps, rendering, name, track.post, rendering.export!.exportId));
+      return json(requested.publication?.status === "PENDING" ? 202 : 200, { track: await view(deps, requested) });
     }
     case "POST /tracks/{trackId}/proofread": {
       const found = await deps.tracks.get(userId, trackId);

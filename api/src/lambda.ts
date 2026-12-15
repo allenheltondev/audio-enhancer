@@ -8,6 +8,7 @@ import { DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, UpdateCom
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { putActivity } from "./activity.js";
+import { putNarration } from "./narration.js";
 import { handle, type Deps, type HttpEvent, type HttpResult, type Track } from "./app.js";
 import { createBookedClient } from "./booked.js";
 
@@ -129,6 +130,7 @@ const deps: Deps = {
     },
   },
   activity: { track: putActivity },
+  narration: { report: putNarration },
   publisher: PUBLISH_BUCKET ? {
     async publish(sourceKey, name, contentType) {
       const key = `${PUBLISH_PREFIX}${name}`;

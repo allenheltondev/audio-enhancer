@@ -156,6 +156,10 @@ export interface Deps {
     /** Tells the shared badge chest that the user did something. `id` makes a repeat of the same occurrence count once. */
     track(userId: string, action: ActivityAction, id: string): Promise<void>;
   };
+  narration: {
+    /** Tells Booked where the narration of a post stands. */
+    report(update: NarrationUpdate): Promise<void>;
+  };
   /** The public bucket finished narrations go to, or undefined when the stack has no PublishBucket (publishing is off). */
   publisher?: {
     /** Copies an object of the media bucket to the public bucket as `name`, readable by anyone, and returns its URL. */
@@ -176,6 +180,43 @@ export async function trackActivity(activity: Pick<Deps["activity"], "track">, u
     await activity.track(userId, action, activityId(action, occurrence));
   } catch (error) {
     console.error("Could not track activity", action, error);
+  }
+}
+
+/**
+ * Where the narration of a Booked post stands, as Booked is told (a `Narration Updated` event).
+ * - recorded: a recording is linked to the post.
+ * - enhanced: that recording has been enhanced.
+ * - published: its finished MP3 is public at `audioUrl`.
+ * - unlinked: the recording no longer narrates the post.
+ */
+export type NarrationStatus = "recorded" | "enhanced" | "published" | "unlinked";
+
+export interface NarrationUpdate {
+  /** The Cognito `sub`, which is also the user's tenant in Booked. */
+  userId: string;
+  contentId: string;
+  trackId: string;
+  status: NarrationStatus;
+  /** With `published`: the public URL of the MP3. */
+  audioUrl?: string;
+  /** When the change happened (ISO). Booked ignores an update older than the one it holds for the same recording. */
+  occurredAt: string;
+}
+
+/** Tells Booked about a narration without ever failing the caller: the change it describes has already been saved. */
+async function reportNarration(deps: Pick<Deps, "narration" | "now">, track: Track, unlinked?: "unlinked"): Promise<void> {
+  if (!track.post) return;
+  // A file published under this post's name stays public whatever happens to the recording afterwards.
+  const published = track.publication?.status === "DONE" && track.publication.url && track.publication.name === publishName(track.post);
+  const status: NarrationStatus = unlinked ?? (published ? "published" : track.status === "ENHANCED" ? "enhanced" : "recorded");
+  try {
+    await deps.narration.report({
+      userId: track.userId, contentId: track.post.contentId, trackId: track.trackId, status, occurredAt: deps.now(),
+      ...(status === "published" ? { audioUrl: track.publication!.url } : {}),
+    });
+  } catch (error) {
+    console.error("Could not report the narration", status, error);
   }
 }
 
@@ -267,7 +308,10 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
     : (await deps.storage.exists(track.failureKey)) ? "FAILED" : undefined;
   if (!status) return track;
   const updated = await deps.tracks.patch(track, { status });
-  if (status === "ENHANCED") await trackActivity(deps.activity, track.userId, "recording.enhanced", `${track.trackId}:${track.enhancedKey}`);
+  if (status === "ENHANCED") {
+    await trackActivity(deps.activity, track.userId, "recording.enhanced", `${track.trackId}:${track.enhancedKey}`);
+    await reportNarration(deps, updated);
+  }
   return updated;
 }
 
@@ -426,7 +470,9 @@ async function finishPublication(deps: Deps, track: Track, name: string): Promis
   const done = track.export!;
   try {
     const url = await deps.publisher!.publish(done.audioKey, name, EXPORT_TYPES.mp3);
-    return await deps.tracks.patch(track, { publication: { status: "DONE", name, url, publishedAt: deps.now(), cutsDigest: done.cutsDigest } });
+    const published = await deps.tracks.patch(track, { publication: { status: "DONE", name, url, publishedAt: deps.now(), cutsDigest: done.cutsDigest } });
+    await reportNarration(deps, published);
+    return published;
   } catch (cause) {
     console.error(cause);
     const message = (cause instanceof Error ? cause.message : String(cause)).replace(/\s+/g, " ").trim().slice(0, 300);
@@ -580,6 +626,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
         track.post = narrated;
       }
       await deps.tracks.put(track);
+      await reportNarration(deps, track);
       return json(201, { track: await view(deps, track), upload: await deps.storage.presignUpload(track.rawKey, contentType) });
     }
     case "GET /tracks": {
@@ -768,6 +815,9 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const narrated = await narratedPost(deps, event, track, contentId);
       if ("statusCode" in narrated) return narrated;
       const updated = await deps.tracks.patch(track, { post: narrated });
+      // A recording narrates one post: the one it was linked to before is told it has lost it.
+      if (track.post && track.post.contentId !== narrated.contentId) await reportNarration(deps, track, "unlinked");
+      await reportNarration(deps, updated);
       // Proofread again with the post as the guide. A run in progress may have started without it, so it is
       // replaced. With no transcript yet, the run that follows transcription reads the script by itself.
       const linked = await refreshTranscript(deps, updated);
@@ -778,6 +828,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
       const updated = track.post ? await deps.tracks.patch(track, { post: undefined }) : track;
+      await reportNarration(deps, track, "unlinked");
       return json(200, { track: await view(deps, updated) });
     }
     default:

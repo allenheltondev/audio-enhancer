@@ -250,6 +250,34 @@ own ID token forwarded. Setup:
   posts (it grants content reads only). Until it does, Booked answers 401/403 and the app says "Booked doesn't
   accept this app's sign-in yet".
 
+### Telling Booked about a narration
+
+Booked shows on a post's page whether it has a narration. It learns that from `Narration Updated` events
+(source `audio-enhancer`) this API sends to the default EventBridge bus, the bus the badge chest events use:
+
+```json
+{ "userId": "<Cognito sub>", "contentId": "<Booked post id>", "trackId": "<recording id>",
+  "status": "recorded | enhanced | published | unlinked", "audioUrl": "https://… (published only)",
+  "occurredAt": "2026-01-01T00:00:00.000Z" }
+```
+
+| When | `status` |
+| --- | --- |
+| A recording is started from a post, or linked to one | `recorded`, or `enhanced` when it already is |
+| Its enhancement finishes | `enhanced` |
+| It is published | `published`, with the public URL |
+| It is unlinked, or linked to a different post | `unlinked`, for the post it left |
+
+A recording whose file is public under a post's name reports `published` for that post whenever it reports.
+The event is sent after the change is saved and a failure to send it is logged and dropped, so Booked can be
+behind until the next change; linking the post again repeats the current state. Booked's side is
+`functions/narration-updated` in content-tracking. Both stacks must be in the same account and region.
+
+The web app links back: a linked post has "Open in Booked", and the header's app switcher lists Booked. The
+address is this app's own with `booked` for `audio` (`audio.<domain>` to `booked.<domain>`); set
+`VITE_BOOKED_URL` at build time to point elsewhere. Booked opens the recorder on a post with
+`#/record/<contentId>` and a recording with `#/tracks/<trackId>`.
+
 ## Run the web app
 
 `web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript

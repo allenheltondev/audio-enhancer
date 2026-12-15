@@ -3,8 +3,11 @@ import { AppNav, Badge, Container } from "@readysetcloud/ui";
 import { RecordPage } from "./components/RecordPage";
 import { TrackList, forgetTracks } from "./components/TrackList";
 import { TrackPage } from "./components/TrackPage";
+import { appServices, bookedBaseUrl } from "./booked";
 import { parseRoute, useHash } from "./router";
 import type { Services } from "./services";
+
+const services = appServices(bookedBaseUrl(location.hostname, import.meta.env.VITE_BOOKED_URL));
 
 export function App({ services: { api, auth, mock } }: { services: Services }) {
   const { signedIn, user, signOut } = auth.useAuth();
@@ -17,7 +20,7 @@ export function App({ services: { api, auth, mock } }: { services: Services }) {
 
   return (
     <>
-      <AppNav appName="Audio Enhancer" homeHref="#/" currentServiceId="audio-enhancer"
+      <AppNav appName="Audio Enhancer" homeHref="#/" currentServiceId="audio-enhancer" services={services}
         navItems={[{ id: "recordings", label: "Recordings", href: "#/", active: signedIn && route.name === "list" }]}
         authState={signedIn ? "authenticated" : "anonymous"}
         user={signedIn ? { name, email: user.email } : undefined}

@@ -4,8 +4,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Input, Modal, Skeleton, Spinner } from "@readysetcloud/ui";
 import type { ApiClient, BlogPost, Track } from "../api/types";
+import { bookedBaseUrl, bookedPostUrl } from "../booked";
 import { CloseIcon, LinkIcon } from "./icons";
 
+const booked = bookedBaseUrl(location.hostname, import.meta.env.VITE_BOOKED_URL);
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 interface Props {
@@ -58,7 +60,8 @@ export function PostLink({ api, track, setPost, proofread, proofreadPending }: P
         <p className="job-state">
           <span>Narrates {post.url
             ? <a className="post-title" href={post.url} target="_blank" rel="noreferrer">{post.title}</a>
-            : <strong>{post.title}</strong>}. Proofreading checks the transcript against the post's text.</span>
+            : <strong>{post.title}</strong>}. Proofreading checks the transcript against the post's text.
+            {booked && <> <a className="post-title" href={bookedPostUrl(booked, post.contentId)} target="_blank" rel="noreferrer">Open in Booked</a></>}</span>
         </p>
       ) : (
         <p className="job-state">Reading one of your posts? Link it, and proofreading fixes names and terms using the post's own spelling.</p>

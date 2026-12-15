@@ -61,6 +61,15 @@ export interface Track {
   post?: LinkedPost;
   /** Length of the recording in seconds, taken as the end of its last transcribed word. */
   duration?: number;
+  /**
+   * The stamp of the last change Booked hears about (see `narrate`). `seq` serializes those changes: each is written
+   * only over the seq it was read at. `at` is when it happened, always later than the one before.
+   */
+  narrated?: { seq: number; at: string };
+  /** Narration updates saved with the change they describe and not yet confirmed sent to Booked. */
+  outbox?: NarrationUpdate[];
+  /** Set exactly while `outbox` holds something. The table's `unsent` index lists these rows for `resendNarrations`. */
+  unsent?: "1";
 }
 
 export interface LinkedPost { contentId: string; title: string; url: string | null; slug?: string | null }
@@ -69,8 +78,22 @@ export interface LinkedPost { contentId: string; title: string; url: string | nu
 export interface Publication {
   /** PENDING: waiting for the MP3 export it started (or found running) to finish. */
   status: "PENDING" | "DONE" | "FAILED";
+  /**
+   * One request to publish. Only the request that is still the track's publication may finish or fail it, so one
+   * that was overtaken cannot write over the request that came after it. Missing on those saved before it was kept.
+   */
+  jobId?: string;
+  /** The export a PENDING publication waits for. It publishes that export and no other. */
+  exportId?: string;
+  /**
+   * Held by the one request that is copying a PENDING publication's file, so two looks at the track do not both
+   * copy and report it. A claim older than CLAIM_STALE_MS belonged to a request that died and can be taken over.
+   */
+  claim?: { id: string; at: string };
   /** The file name: the post's slug with underscores for hyphens, as MP3. */
   name: string;
+  /** The Booked post the file is published for: the one linked when publishing started, whatever is linked when it ends. */
+  contentId?: string;
   url?: string;
   publishedAt?: string;
   /** editsDigest of the edits in the published file. */
@@ -96,6 +119,9 @@ export interface TrackExport {
 
 /** What the API asks the export worker to do. The worker reads everything else from the track. */
 export interface ExportJob { userId: string; trackId: string; exportId: string }
+
+/** A copy claimed longer ago than this has lost its request: the API's functions time out long before. */
+export const CLAIM_STALE_MS = 2 * 60 * 1000;
 
 /** A RUNNING export older than this has lost its worker (which times out after 15 minutes). */
 export const EXPORT_STALE_MS = 20 * 60 * 1000;
@@ -124,8 +150,16 @@ export interface Deps {
      * A field given as undefined is removed.
      */
     patch(track: Track, fields: Partial<Track>): Promise<Track>;
-    get(userId: string, trackId: string): Promise<Track | undefined>;
+    /**
+     * Like patch, but only while the stored `narrated.seq` is still `seq` (undefined: while there is none), and it
+     * returns the row as committed. Undefined when the seq has moved on and nothing was written.
+     */
+    patchIf(track: Track, fields: Partial<Track>, seq: number | undefined): Promise<Track | undefined>;
+    /** `consistent` reads the row as last written, for deciding again after a guarded write lost. */
+    get(userId: string, trackId: string, options?: { consistent?: boolean }): Promise<Track | undefined>;
     list(userId: string): Promise<Track[]>;
+    /** Up to `limit` tracks, of any user, that hold narration updates not yet sent. */
+    unsent(limit: number): Promise<{ userId: string; trackId: string }[]>;
   };
   storage: {
     presignUpload(key: string, contentType: string): Promise<{ url: string; fields: Record<string, string> }>;
@@ -156,6 +190,10 @@ export interface Deps {
     /** Tells the shared badge chest that the user did something. `id` makes a repeat of the same occurrence count once. */
     track(userId: string, action: ActivityAction, id: string): Promise<void>;
   };
+  narration: {
+    /** Tells Booked where the narration of a post stands. */
+    report(update: NarrationUpdate): Promise<void>;
+  };
   /** The public bucket finished narrations go to, or undefined when the stack has no PublishBucket (publishing is off). */
   publisher?: {
     /** Copies an object of the media bucket to the public bucket as `name`, readable by anyone, and returns its URL. */
@@ -177,6 +215,133 @@ export async function trackActivity(activity: Pick<Deps["activity"], "track">, u
   } catch (error) {
     console.error("Could not track activity", action, error);
   }
+}
+
+/**
+ * Where the narration of a Booked post stands, as Booked is told (a `Narration Updated` event).
+ * - recorded: a recording, with its audio uploaded, is linked to the post.
+ * - enhanced: that recording has been enhanced.
+ * - published: it is linked and its finished MP3 is public for this post.
+ * - unlinked: the recording does not narrate the post (any more).
+ */
+export type NarrationStatus = "recorded" | "enhanced" | "published" | "unlinked";
+
+export interface NarrationUpdate {
+  /** The Cognito `sub`, which is also the user's tenant in Booked. */
+  userId: string;
+  contentId: string;
+  trackId: string;
+  status: NarrationStatus;
+  /**
+   * When this recording's state for the post changed (ISO): the time saved with the change, never the time of
+   * sending. Later for every later change of the same recording, so Booked can drop a late or repeated update.
+   */
+  occurredAt: string;
+  /** The public MP3 this recording published for the post, with any status: the file outlives the link. */
+  audioUrl?: string;
+  /** With audioUrl: when that file was published. Booked orders public files by this, not by occurredAt. */
+  publishedAt?: string;
+}
+
+/** The most updates kept for sending again. Far above what one recording produces between two looks at it. */
+const MAX_OUTBOX = 50;
+
+/** The post a publication is for. One saved before publications named their post is matched by its file name. */
+function publishedFor(track: Track): string | undefined {
+  const publication = track.publication;
+  if (publication?.status !== "DONE" || !publication.url) return undefined;
+  if (publication.contentId) return publication.contentId;
+  return track.post && publication.name === publishName(track.post) ? track.post.contentId : undefined;
+}
+
+/** What Booked should hold about this recording for one post: whether it is linked, and the file it published for it. */
+function narrationUpdate(track: Track, contentId: string, at: string): NarrationUpdate {
+  const linked = track.post?.contentId === contentId;
+  const published = publishedFor(track) === contentId;
+  return {
+    userId: track.userId, contentId, trackId: track.trackId, occurredAt: at,
+    status: !linked ? "unlinked" : published ? "published" : track.status === "ENHANCED" ? "enhanced" : "recorded",
+    ...(published ? { audioUrl: track.publication!.url, publishedAt: track.publication!.publishedAt } : {}),
+  };
+}
+
+/** A time for a change that is later than the last one's, even when the clock has not moved or has gone back. */
+const stampAfter = (now: string, last: string | undefined) => (last && last >= now ? new Date(Date.parse(last) + 1).toISOString() : now);
+
+/**
+ * Sends the updates saved on the track to Booked, oldest first, and forgets them once all are sent. Never fails the
+ * caller: what could not be sent stays on the track and goes out the next time the track is read or changed, or
+ * when `resendNarrations` next runs, whichever is first. Booked ignores a repeat, so sending one twice is harmless.
+ */
+async function flushNarration(deps: Pick<Deps, "narration" | "tracks">, track: Track): Promise<Track> {
+  if (!track.outbox?.length) return track;
+  try {
+    for (const update of track.outbox) await deps.narration.report(update);
+    // Only while nothing was added meanwhile; otherwise the newer change's send clears them all.
+    await deps.tracks.patchIf(track, { outbox: undefined, unsent: undefined }, track.narrated?.seq);
+    return { ...track, outbox: undefined, unsent: undefined };
+  } catch (error) {
+    console.error("Could not report the narration; it will be sent again", error);
+    return track;
+  }
+}
+
+/**
+ * Makes a change Booked hears about: one to the linked post, to whether the audio is there or enhanced, or to the
+ * published file. `change` gets the track as stored and returns the fields to write (or nothing to leave it).
+ *
+ * The write only lands on the state `change` saw (see Track.narrated), so two such changes never interleave: the
+ * loser reads the track again and decides again. The updates for Booked describe the row as committed, carry the
+ * time saved with it, and are saved in the same write, so a failed send is repeated instead of lost. Posts told:
+ * the one linked before, the one linked after, and any in `also` (the post a file was published for).
+ *
+ * `quiet` is for a step Booked has nothing to learn from (a publication starting, being claimed or failing): it
+ * takes its turn among these changes the same way, and tells no post.
+ */
+async function narrate(
+  deps: Deps, track: Track, change: (current: Track) => Partial<Track> | undefined, also: string[] = [], { quiet = false } = {},
+): Promise<Track> {
+  let current = track;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const fields = change(current);
+    if (!fields) return current;
+    const next = { ...current, ...fields };
+    const at = quiet && current.narrated ? current.narrated.at : stampAfter(deps.now(), current.narrated?.at);
+    const posts = [...new Set([current.post?.contentId, next.post?.contentId, ...also].filter((id): id is string => !!id))];
+    // A recording with no audio yet is not a narration: Booked hears of it once the upload has landed.
+    const updates = quiet || next.status === "UPLOADING" ? [] : posts.map((contentId) => narrationUpdate(next, contentId, at));
+    const outbox = [...(current.outbox ?? []), ...updates].slice(-MAX_OUTBOX);
+    const committed = await deps.tracks.patchIf(current, {
+      ...fields, narrated: { seq: (current.narrated?.seq ?? 0) + 1, at }, ...(outbox.length ? { outbox, unsent: "1" as const } : {}),
+    }, current.narrated?.seq);
+    if (committed) return flushNarration(deps, committed);
+    // Read as last written: a read that may lag would show the seq that just lost, and lose again.
+    const stored = await deps.tracks.get(track.userId, track.trackId, { consistent: true });
+    if (!stored) throw new Error("The track was deleted while it was being changed.");
+    current = stored;
+  }
+  throw new Error("The track kept changing; the change was not saved.");
+}
+
+/** The most tracks one run of `resendNarrations` looks at. The rest wait for the next run. */
+export const RESEND_BATCH = 50;
+
+/**
+ * Sends what earlier attempts could not: the saved updates of every track that still holds some. Runs on a
+ * schedule, so an update that failed to send reaches Booked even if nobody opens the recording again.
+ * Returns how many tracks were left with nothing unsent.
+ */
+export async function resendNarrations(deps: Pick<Deps, "narration" | "tracks">): Promise<number> {
+  let sent = 0;
+  for (const { userId, trackId } of await deps.tracks.unsent(RESEND_BATCH)) {
+    try {
+      const track = await deps.tracks.get(userId, trackId, { consistent: true });
+      if (track?.outbox?.length && !(await flushNarration(deps, track)).outbox) sent++;
+    } catch (error) {
+      console.error("Could not resend the narration of a track", error); // the others still get their turn
+    }
+  }
+  return sent;
 }
 
 /** The idempotency key of one occurrence: the same transition of the same job always gives the same id. */
@@ -266,8 +431,11 @@ async function refresh(deps: Deps, track: Track): Promise<Track> {
   const status: TrackStatus | undefined = (await deps.storage.exists(track.enhancedKey)) ? "ENHANCED"
     : (await deps.storage.exists(track.failureKey)) ? "FAILED" : undefined;
   if (!status) return track;
-  const updated = await deps.tracks.patch(track, { status });
-  if (status === "ENHANCED") await trackActivity(deps.activity, track.userId, "recording.enhanced", `${track.trackId}:${track.enhancedKey}`);
+  // Decided again on the stored track if it changed meanwhile: a post unlinked during the S3 check is not told.
+  const updated = await narrate(deps, track, (current) => (current.status === "ENHANCING" && current.enhancedKey === track.enhancedKey ? { status } : undefined));
+  if (status === "ENHANCED" && updated.status === "ENHANCED") {
+    await trackActivity(deps.activity, track.userId, "recording.enhanced", `${track.trackId}:${track.enhancedKey}`);
+  }
   return updated;
 }
 
@@ -308,7 +476,9 @@ async function startTranscription(deps: Deps, track: Track): Promise<{ track: Tr
  */
 async function begin(deps: Deps, track: Track): Promise<Track> {
   if (track.status !== "UPLOADING" || !(await deps.storage.exists(track.rawKey))) return track;
-  const uploaded = await deps.tracks.patch(track, { status: "UPLOADED" });
+  // The first moment a linked recording counts as a narration: its audio exists.
+  const uploaded = await narrate(deps, track, (current) => (current.status === "UPLOADING" ? { status: "UPLOADED" } : undefined));
+  if (uploaded.status !== "UPLOADED") return uploaded;
   const untranscribed = (uploaded.transcriptStatus ?? "NONE") === "NONE";
   return (await startEnhancement(deps, untranscribed ? (await startTranscription(deps, uploaded)).track : uploaded)).track;
 }
@@ -394,13 +564,13 @@ async function refreshExport(deps: Deps, track: Track): Promise<Track> {
 }
 
 /** Renders the saved edits in the background. Throws if the worker cannot be started, after marking the export FAILED. */
-async function startExport(deps: Deps, track: Track, format: ExportFormat, source: ExportSource, fields: Partial<Track> = {}): Promise<Track> {
+async function startExport(deps: Deps, track: Track, format: ExportFormat, source: ExportSource): Promise<Track> {
   const exportId = deps.newId();
   const started: TrackExport = {
     exportId, status: "RUNNING", format, source, startedAt: deps.now(),
     audioKey: `exports/${track.userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: editsDigest(track.cuts ?? [], track.inserts ?? []),
   };
-  const updated = await deps.tracks.patch(track, { ...fields, export: started });
+  const updated = await deps.tracks.patch(track, { export: started });
   try {
     await deps.exporter.start({ userId: track.userId, trackId: track.trackId, exportId });
   } catch (startError) {
@@ -421,27 +591,88 @@ export function publishName(post: LinkedPost): string | undefined {
   return slug && /^[a-z0-9][a-z0-9-]{0,199}$/.test(slug) ? `${slug.replaceAll("-", "_")}.mp3` : undefined;
 }
 
-/** Copies the finished export to the public bucket and records the outcome. */
-async function finishPublication(deps: Deps, track: Track, name: string): Promise<Track> {
-  const done = track.export!;
+/** Whether the track's publication is still this request, waiting. */
+const stillPending = (current: Track, job: Publication): current is Track & { publication: Publication } =>
+  current.publication?.status === "PENDING" && current.publication.jobId === job.jobId;
+
+/** Whether a request is copying the publication's file right now. */
+const claimed = (deps: Deps, publication: Publication) =>
+  !!publication.claim && Date.parse(deps.now()) - Date.parse(publication.claim.at) <= CLAIM_STALE_MS;
+
+/** The MP3 a pending publication can publish: its own export, finished. */
+const exportFor = (track: Track, pending: Publication) =>
+  track.export?.status === "READY" && track.export.format === "mp3" && (!pending.exportId || track.export.exportId === pending.exportId)
+    ? track.export : undefined;
+
+/**
+ * Records a request to publish the given export, unless one is already waiting. Returns the track as stored;
+ * the caller's request is the publication only when it carries the returned job id.
+ */
+async function requestPublication(deps: Deps, track: Track, name: string, post: LinkedPost, exportId: string): Promise<Track> {
+  const jobId = deps.newId();
+  return narrate(deps, track, (current) => current.publication?.status === "PENDING" ? undefined
+    : { publication: { status: "PENDING", jobId, name, contentId: post.contentId, exportId } }, [], { quiet: true });
+}
+
+/** Fails a waiting publication, unless it has been replaced, finished, or is being copied. */
+function failPublication(deps: Deps, track: Track, job: Publication, error: string): Promise<Track> {
+  return narrate(deps, track, (current) => {
+    if (!stillPending(current, job) || claimed(deps, current.publication)) return undefined;
+    const { claim: _claim, ...rest } = current.publication;
+    return { publication: { ...rest, status: "FAILED", error } };
+  }, [], { quiet: true });
+}
+
+/**
+ * Copies a waiting publication's finished export to the public bucket and records the outcome.
+ *
+ * Several looks at the track can find the same publication ready. One of them claims it, and only that one copies
+ * the file, and only while it still holds the claim does it record the result. The others leave the track as it is.
+ * So a request that was overtaken never writes over the publication that came after it.
+ */
+async function finishPublication(deps: Deps, track: Track): Promise<Track> {
+  const job = track.publication;
+  if (job?.status !== "PENDING") return track;
+  const claimId = deps.newId();
+  const held = await narrate(deps, track, (current) => {
+    if (!stillPending(current, job) || !exportFor(current, current.publication) || claimed(deps, current.publication)) return undefined;
+    return { publication: { ...current.publication, claim: { id: claimId, at: deps.now() } } };
+  }, [], { quiet: true });
+  const pending = held.publication;
+  if (pending?.claim?.id !== claimId) return held;
+  const holds = (current: Track) => current.publication?.status === "PENDING" && current.publication.claim?.id === claimId;
+  const done = exportFor(held, pending)!;
+  const contentId = pendingContent(held, pending);
+  const { claim: _claim, exportId: _exportId, ...kept } = pending;
+  let url: string;
   try {
-    const url = await deps.publisher!.publish(done.audioKey, name, EXPORT_TYPES.mp3);
-    return await deps.tracks.patch(track, { publication: { status: "DONE", name, url, publishedAt: deps.now(), cutsDigest: done.cutsDigest } });
+    url = await deps.publisher!.publish(done.audioKey, pending.name, EXPORT_TYPES.mp3);
   } catch (cause) {
     console.error(cause);
     const message = (cause instanceof Error ? cause.message : String(cause)).replace(/\s+/g, " ").trim().slice(0, 300);
-    return deps.tracks.patch(track, { publication: { ...track.publication, status: "FAILED", name, error: `The file could not be copied to the public bucket: ${message}` } });
+    return narrate(deps, held, (current) => holds(current)
+      ? { publication: { ...kept, status: "FAILED", error: `The file could not be copied to the public bucket: ${message}` } } : undefined, [], { quiet: true });
   }
+  const publication: Publication = { ...kept, status: "DONE", url, publishedAt: deps.now(), cutsDigest: done.cutsDigest, ...(contentId ? { contentId } : {}) };
+  // The file is public for the post it was started for. That post is told, whatever the recording is linked to now.
+  return narrate(deps, held, (current) => (holds(current) ? { publication } : undefined), contentId ? [contentId] : []);
 }
+
+/** The post a pending publication is for. One started before publications named their post goes by its file name. */
+const pendingContent = (track: Track, pending: Publication) =>
+  pending.contentId ?? (track.post && publishName(track.post) === pending.name ? track.post.contentId : undefined);
 
 /** A publication waiting for its export: publishes when the export is ready, fails with it. */
 async function refreshPublication(deps: Deps, track: Track): Promise<Track> {
   const pending = track.publication;
   if (pending?.status !== "PENDING") return track;
-  if (!deps.publisher) return deps.tracks.patch(track, { publication: { ...pending, status: "FAILED", error: "Publishing is not set up." } });
-  if (track.export?.status === "READY" && track.export.format === "mp3") return finishPublication(deps, track, pending.name);
+  if (!deps.publisher) return failPublication(deps, track, pending, "Publishing is not set up.");
+  if (pending.exportId && track.export?.exportId !== pending.exportId) {
+    return failPublication(deps, track, pending, "The export it was waiting for was replaced. Publish again.");
+  }
+  if (exportFor(track, pending)) return finishPublication(deps, track);
   if (track.export?.status === "RUNNING") return track;
-  return deps.tracks.patch(track, { publication: { ...pending, status: "FAILED", error: "The export failed. Trying again often works." } });
+  return failPublication(deps, track, pending, "The export failed. Trying again often works.");
 }
 
 const EXPORT_TYPES: Record<ExportFormat, string> = { mp3: "audio/mpeg", wav: "audio/wav" };
@@ -503,7 +734,7 @@ async function summarize(deps: Deps, stored: Track) {
 
 async function view(deps: Deps, track: Track) {
   const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, export: _export,
-    proofreadJob: _proofreadJob, proofreadCorrections, ...shown } = track;
+    proofreadJob: _proofreadJob, proofreadCorrections, narrated: _narrated, outbox: _outbox, unsent: _unsent, ...shown } = track;
   return {
     ...shown,
     export: track.export ? await exportView(deps, track) : undefined,
@@ -579,6 +810,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
         if ("statusCode" in narrated) return narrated;
         track.post = narrated;
       }
+      // Booked is told once the audio has landed (see begin), not for an upload that may never arrive.
       await deps.tracks.put(track);
       return json(201, { track: await view(deps, track), upload: await deps.storage.presignUpload(track.rawKey, contentType) });
     }
@@ -589,7 +821,8 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     case "GET /tracks/{trackId}": {
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
-      const refreshed = await refreshProofread(deps, await refreshPublication(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, track))))));
+      // Anything Booked could not be told earlier goes out first.
+      const refreshed = await refreshProofread(deps, await refreshPublication(deps, await refreshExport(deps, await refreshTranscript(deps, await refresh(deps, await begin(deps, await flushNarration(deps, track)))))));
       return json(200, { track: await view(deps, refreshed) });
     }
     case "POST /tracks/{trackId}/uploaded": {
@@ -663,12 +896,11 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const digest = editsDigest(track.cuts ?? [], track.inserts ?? []);
       // An MP3 of the edits as they are now, from the best audio there is, can be published as it is.
       const usable = latest?.format === "mp3" && latest.source === source && latest.cutsDigest === digest;
-      if (usable && latest.status === "READY") return json(200, { track: await view(deps, await finishPublication(deps, track, name)) });
-      if (latest?.status === "RUNNING") {
-        if (!usable) return error(409, "An export is running. Publish when it has finished.");
-        return json(202, { track: await view(deps, await deps.tracks.patch(track, { publication: { status: "PENDING", name } })) });
-      }
-      return json(202, { track: await view(deps, await startExport(deps, track, "mp3", source, { publication: { status: "PENDING", name } })) });
+      if (latest?.status === "RUNNING" && !usable) return error(409, "An export is running. Publish when it has finished.");
+      const rendering = usable && latest.status !== "FAILED" ? track : await startExport(deps, track, "mp3", source);
+      // Ready already: it is published now. Otherwise the next look at the track publishes it once the export is.
+      const requested = await refreshPublication(deps, await requestPublication(deps, rendering, name, track.post, rendering.export!.exportId));
+      return json(requested.publication?.status === "PENDING" ? 202 : 200, { track: await view(deps, requested) });
     }
     case "POST /tracks/{trackId}/proofread": {
       const found = await deps.tracks.get(userId, trackId);
@@ -767,7 +999,8 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (typeof contentId !== "string" || !contentId || contentId.length > 200) return error(400, "contentId is required.");
       const narrated = await narratedPost(deps, event, track, contentId);
       if ("statusCode" in narrated) return narrated;
-      const updated = await deps.tracks.patch(track, { post: narrated });
+      // A recording narrates one post: the one it was linked to before is told it has lost it.
+      const updated = await narrate(deps, track, () => ({ post: narrated }));
       // Proofread again with the post as the guide. A run in progress may have started without it, so it is
       // replaced. With no transcript yet, the run that follows transcription reads the script by itself.
       const linked = await refreshTranscript(deps, updated);
@@ -777,7 +1010,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
     case "DELETE /tracks/{trackId}/post": {
       const track = await deps.tracks.get(userId, trackId);
       if (!track) return error(404, "Track not found.");
-      const updated = track.post ? await deps.tracks.patch(track, { post: undefined }) : track;
+      const updated = await narrate(deps, track, (current) => (current.post ? { post: undefined } : undefined));
       return json(200, { track: await view(deps, updated) });
     }
     default:

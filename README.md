@@ -250,6 +250,62 @@ own ID token forwarded. Setup:
   posts (it grants content reads only). Until it does, Booked answers 401/403 and the app says "Booked doesn't
   accept this app's sign-in yet".
 
+### Telling Booked about a narration
+
+Booked shows on a post's page whether it has a narration. It learns that from `Narration Updated` events
+(source `audio-enhancer`) this API sends to the default EventBridge bus, the bus the badge chest events use:
+
+```json
+{ "userId": "<Cognito sub>", "contentId": "<Booked post id>", "trackId": "<recording id>",
+  "status": "recorded | enhanced | published | unlinked", "occurredAt": "2026-01-01T00:00:00.000Z",
+  "audioUrl": "https://…", "publishedAt": "2026-01-01T00:00:00.000Z" }
+```
+
+Each event says what Booked should hold about one recording for one post: whether it is linked, and the file it
+published for that post.
+
+| When | `status` |
+| --- | --- |
+| The audio of a recording linked to a post has landed, or a recording with audio is linked | `recorded`, or `enhanced` when it already is |
+| Its enhancement finishes | `enhanced` |
+| It is published | `published` |
+| It is unlinked, or linked to a different post | `unlinked`, for the post it left |
+
+- A recording whose upload has not arrived reports nothing: an abandoned upload is not a narration.
+- `audioUrl` and `publishedAt` describe the public file and come with any status. A publication belongs to the post
+  that was linked when publishing started (`publication.contentId`). If the recording has left that post by the time
+  the export finishes, the post still gets the file, with status `unlinked`. `publishedAt` is when the file was
+  copied, however much later the event repeats it.
+- `occurredAt` is the time saved with the change, never the time of sending, and is later for every later change of
+  the same recording, even if the clock stands still. Booked drops an update older than the one it holds.
+
+Changes Booked hears about go through `narrate` in `api/src/app.ts`. Each is written only over the state it was
+decided on (`narrated.seq` on the track), so a slow enhancement check cannot report a post that was unlinked
+meanwhile and two link changes cannot interleave: the loser reads the track again and decides again. The events
+are built from the row as committed and saved on the track (`outbox`) in the same write. They are sent right
+after; what could not be sent stays and goes out the next time the recording is read or changed, in order. Booked
+ignores a repeat. A reload after losing a turn is a consistent read.
+
+So that a failed send does not wait for someone to open the recording, a track with updates still to send carries
+`unsent`, which puts it in the table's sparse `unsent` index. Every 15 minutes the API function runs on a schedule
+(`resendNarrations`), reads up to 50 such tracks from the index and sends what they hold.
+
+A request to publish has its own id (`publication.jobId`) and names the export it waits for
+(`publication.exportId`). When that export is ready, the first look at the track claims the publication
+(`publication.claim`) and only it copies the file and records the outcome. Other looks leave it alone, and a copy
+that finishes after its publication was replaced records nothing. A claim older than two minutes belonged to a
+request that died, and the next look takes it over.
+
+Booked's side is `functions/narration-updated` in content-tracking. Both stacks must be in the same account and
+region. **Deploy Booked's stack first.** An event is forgotten here once EventBridge accepts it, and the bus
+accepts events no rule matches, so one sent before Booked's rule exists is lost. Linking the post again on the
+recording repeats its state.
+
+The web app links back: a linked post has "Open in Booked", and the header's app switcher lists Booked. The
+address is this app's own with `booked` for `audio` (`audio.<domain>` to `booked.<domain>`); set
+`VITE_BOOKED_URL` at build time to point elsewhere. Booked opens the recorder on a post with
+`#/record/<contentId>` and a recording with `#/tracks/<trackId>`.
+
 ## Run the web app
 
 `web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript

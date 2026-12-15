@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
-import { handle, type Deps, type ExportJob, type HttpEvent, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
+import { CLAIM_STALE_MS, handle, resendNarrations, type Deps, type ExportJob, type HttpEvent, type NarrationUpdate, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
 import { cutsDigest, editsDigest } from "../src/edits.js";
 import { BookedError, type Booked, type BlogPostWithText } from "../src/booked.js";
 
@@ -15,7 +15,10 @@ function world() {
   const exported: ExportJob[] = [];
   const proofreads: ProofreadJob[] = [];
   const activities: { userId: string; action: string; id: string }[] = [];
-  const failing = { activity: false };
+  const narrations: NarrationUpdate[] = [];
+  const failing = { activity: false, narration: false };
+  /** Runs once, between a guarded write being decided and landing: where another request can get in first. */
+  const hooks: { beforeCommit?: () => Promise<void> } = {};
   let ids = 0;
   const deps: Deps = {
     tracks: {
@@ -25,8 +28,21 @@ function world() {
         tracks.set(key, { ...tracks.get(key)!, ...fields }); // merge into what is stored, like a partial update
         return { ...track, ...fields };
       },
+      async patchIf(track, fields, seq) {
+        const key = `${track.userId}/${track.trackId}`;
+        await hooks.beforeCommit?.();
+        const stored = tracks.get(key)!;
+        if (stored.narrated?.seq !== seq) return undefined;
+        const next = { ...stored, ...fields };
+        for (const name of Object.keys(fields) as (keyof Track)[]) if (fields[name] === undefined) delete next[name];
+        tracks.set(key, next);
+        return structuredClone(next); // the committed row, as ReturnValues ALL_NEW gives it
+      },
       async get(userId, trackId) { return tracks.get(`${userId}/${trackId}`); },
       async list(userId) { return [...tracks.values()].filter((track) => track.userId === userId); },
+      async unsent(limit) {
+        return [...tracks.values()].filter((track) => track.unsent).slice(0, limit).map(({ userId, trackId }) => ({ userId, trackId }));
+      },
     },
     storage: {
       async presignUpload(key, contentType) { return { url: "https://upload.example", fields: { key, "Content-Type": contentType } }; },
@@ -55,6 +71,12 @@ function world() {
         activities.push({ userId, action, id });
       },
     },
+    narration: {
+      async report(update) {
+        if (failing.narration) throw new Error("EventBridge is down");
+        narrations.push(update);
+      },
+    },
     newId: () => `track-${++ids}`,
     now: () => "2026-01-01T00:00:00.000Z",
   };
@@ -65,7 +87,7 @@ function world() {
     const result = await handle(deps, event);
     return { status: result.statusCode, body: JSON.parse(result.body) };
   };
-  return { call, deps, objects, started, transcribed, json, jobs, exported, proofreads, tracks, activities, failing };
+  return { call, deps, objects, started, transcribed, json, jobs, exported, proofreads, tracks, activities, narrations, failing, hooks };
 }
 const upload = { filename: "my episode.m4a", contentType: "audio/mp4" };
 
@@ -1070,4 +1092,379 @@ test("offscript: a post whose text is missing or belongs to another post is a 40
   } finally {
     console.error = originalError;
   }
+});
+
+/** A Booked world with one more post to move a recording to, kept out of POSTS so the listing tests are unchanged. */
+function twoPostWorld() {
+  const w = bookedWorld();
+  const { getPost } = w.deps.booked!;
+  w.deps.booked!.getPost = async (authorization, contentId) => contentId === "c-3"
+    ? { contentId: "c-3", title: "Second post", publishDate: null, status: "draft", url: null, slug: "second", markdown: "Words to read." }
+    : getPost(authorization, contentId);
+  return w;
+}
+
+/** Makes the world's clock move a second on every reading, so each change has its own time. */
+function ticking(w: ReturnType<typeof world>) {
+  let seconds = 0;
+  w.deps.now = () => new Date(Date.UTC(2026, 0, 1) + ++seconds * 1000).toISOString();
+}
+
+/** A recording of c-2 whose audio has landed and which Booked has been told about. */
+async function narrated(w: ReturnType<typeof twoPostWorld>) {
+  await w.call("alice", "POST /tracks", { body: { ...upload, contentId: "c-2" } });
+  w.objects.add(w.tracks.get("alice/track-1")!.rawKey);
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+}
+
+/** The same, enhanced: publishing waits for an enhancement that is running. */
+async function enhancedNarration(w: ReturnType<typeof twoPostWorld>) {
+  await narrated(w);
+  w.objects.add("enhanced/track-1.out");
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  w.narrations.length = 0;
+}
+
+const brief = (updates: NarrationUpdate[]) => updates.map((n) => [n.contentId, n.status]);
+const increasing = (updates: NarrationUpdate[]) => updates.every((n, i) => i === 0 || n.occurredAt >= updates[i - 1]!.occurredAt);
+
+test("narration: Booked hears of a recording once its audio has landed, not when the upload is only promised", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await w.call("alice", "POST /tracks", { body: { ...upload, contentId: "c-2" } });
+  assert.deepEqual(w.narrations, [], "an upload that may never arrive is not a narration");
+  // Moving or dropping the link before any audio exists says nothing either.
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-2" } });
+  assert.deepEqual(w.narrations, []);
+
+  w.objects.add(w.tracks.get("alice/track-1")!.rawKey);
+  for (let i = 0; i < 2; i++) await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(brief(w.narrations), [["c-2", "recorded"]], "once, when the upload is seen");
+  assert.deepEqual(w.narrations[0], { userId: "alice", contentId: "c-2", trackId: "track-1", status: "recorded", occurredAt: w.tracks.get("alice/track-1")!.narrated!.at });
+});
+
+test("narration: Booked is told when a recording is enhanced, moved to another post and unlinked", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await narrated(w);
+  w.objects.add("enhanced/track-1.out");
+  for (let i = 0; i < 2; i++) await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(brief(w.narrations), [["c-2", "recorded"], ["c-2", "enhanced"]], "once, not on every refresh");
+
+  // Linking the same post again repeats its state; a different post takes the recording from the first.
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-2" } });
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  assert.deepEqual(brief(w.narrations).slice(2), [["c-2", "enhanced"], ["c-2", "unlinked"], ["c-3", "enhanced"], ["c-3", "unlinked"]], "an unlinked recording reports nothing more");
+  assert.ok(increasing(w.narrations));
+
+  // A recording with no post, and a link that fails, say nothing.
+  w.narrations.length = 0;
+  await w.call("alice", "POST /tracks", { body: upload });
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-2", body: { contentId: "nope" } });
+  assert.deepEqual(w.narrations, []);
+});
+
+test("narration: every change of a recording carries a later time, even when the clock stands still", async () => {
+  const w = twoPostWorld(); // its clock never moves
+  await narrated(w);
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  const times = [...new Set(w.narrations.map((n) => n.occurredAt))];
+  assert.deepEqual(times, ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.001Z", "2026-01-01T00:00:00.002Z"]);
+  assert.deepEqual(brief(w.narrations), [["c-2", "recorded"], ["c-2", "unlinked"], ["c-3", "recorded"], ["c-3", "unlinked"]]);
+});
+
+test("narration: a publication keeps its own time, however often and however late it is reported", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  w.deps.publisher = { async publish(_sourceKey, name) { return `https://pub.example/${name}`; } };
+  await enhancedNarration(w);
+  const track = () => w.tracks.get("alice/track-1")!;
+  assert.equal((await w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" })).status, 202);
+  assert.equal(w.narrations.length, 0, "nothing is public yet");
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "READY" } });
+  for (let i = 0; i < 2; i++) await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  const publishedAt = track().publication!.publishedAt!;
+  assert.deepEqual(w.narrations, [{ userId: "alice", contentId: "c-2", trackId: "track-1", status: "published",
+    audioUrl: "https://pub.example/studio.mp3", publishedAt, occurredAt: track().narrated!.at }]);
+
+  // Linked again much later: the link is new, the file is as old as it was.
+  w.narrations.length = 0;
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-2" } });
+  assert.deepEqual(w.narrations.map((n) => [n.status, n.audioUrl, n.publishedAt]), [["published", "https://pub.example/studio.mp3", publishedAt]]);
+  assert.ok(w.narrations[0]!.occurredAt > publishedAt);
+
+  // Moved to another post: the first keeps its file and loses the recording; the second does not inherit the file.
+  w.narrations.length = 0;
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  assert.deepEqual(w.narrations.map((n) => [n.contentId, n.status, n.audioUrl, n.publishedAt]),
+    [["c-2", "unlinked", "https://pub.example/studio.mp3", publishedAt], ["c-3", "enhanced", undefined, undefined]]);
+});
+
+for (const [what, leave] of [["moved to another post", { route: "PUT /tracks/{trackId}/post", body: { contentId: "c-3" } }], ["unlinked", { route: "DELETE /tracks/{trackId}/post", body: undefined }]] as const) {
+  test(`narration: a publication started for one post is reported for that post when the recording is ${what} before it finishes`, async () => {
+    const w = twoPostWorld();
+    ticking(w);
+    const copied: string[] = [];
+    w.deps.publisher = { async publish(_sourceKey, name) { copied.push(name); return `https://pub.example/${name}`; } };
+    await enhancedNarration(w);
+    const track = () => w.tracks.get("alice/track-1")!;
+    assert.equal((await w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" })).status, 202);
+    assert.equal(track().publication!.contentId, "c-2", "the publication remembers its post");
+
+    await w.call("alice", leave.route, { trackId: "track-1", body: leave.body });
+    w.narrations.length = 0;
+    w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "READY" } });
+    await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+
+    assert.deepEqual(copied, ["studio.mp3"], "the file goes out under the first post's name");
+    const first = w.narrations.filter((n) => n.contentId === "c-2");
+    assert.deepEqual(first.map((n) => [n.status, n.audioUrl, n.publishedAt]), [["unlinked", "https://pub.example/studio.mp3", track().publication!.publishedAt]],
+      "the first post learns of its public file though the recording has left it");
+    assert.ok(w.narrations.every((n) => n.contentId === "c-2" || n.audioUrl === undefined), "no other post is given the file");
+    assert.deepEqual(w.narrations.filter((n) => n.contentId === "c-3").map((n) => n.status), what === "unlinked" ? [] : ["enhanced"]);
+  });
+}
+
+test("narration: an enhancement check that was overtaken by an unlink does not bring the recording back", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await narrated(w);
+  assert.equal(w.tracks.get("alice/track-1")!.status, "ENHANCING");
+  w.objects.add("enhanced/track-1.out");
+  // The check has read the linked track and seen the file; the unlink lands before its write does.
+  w.hooks.beforeCommit = async () => {
+    w.hooks.beforeCommit = undefined;
+    await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  };
+  const seen = await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(seen.body.track.status, "ENHANCED", "the enhancement is still recorded");
+  assert.equal(seen.body.track.post, undefined, "and the unlink is not undone");
+  assert.deepEqual(brief(w.narrations), [["c-2", "recorded"], ["c-2", "unlinked"]], "nothing says enhanced for the post it left");
+});
+
+test("narration: an enhancement check that was overtaken by a relink reports the post that is linked now", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await narrated(w);
+  w.objects.add("enhanced/track-1.out");
+  w.hooks.beforeCommit = async () => {
+    w.hooks.beforeCommit = undefined;
+    await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  };
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(brief(w.narrations), [["c-2", "recorded"], ["c-2", "unlinked"], ["c-3", "recorded"], ["c-3", "enhanced"]]);
+  assert.ok(increasing(w.narrations));
+  assert.equal(w.tracks.get("alice/track-1")!.post!.contentId, "c-3");
+});
+
+test("narration: two link changes at once are applied one after the other, each on what the other left", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await narrated(w);
+  // A move to c-3 is decided on the track linked to c-2; an unlink lands first.
+  w.hooks.beforeCommit = async () => {
+    w.hooks.beforeCommit = undefined;
+    await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  };
+  assert.equal((await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } })).status, 200);
+  assert.deepEqual(brief(w.narrations), [["c-2", "recorded"], ["c-2", "unlinked"], ["c-3", "recorded"]], "c-2 is told once that it lost the recording");
+  assert.ok(new Set(w.narrations.map((n) => n.occurredAt)).size === 3 && increasing(w.narrations));
+  assert.equal(w.tracks.get("alice/track-1")!.narrated!.seq, 3);
+});
+
+test("narration: what Booked could not be told is kept and sent on the next look at the recording", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  w.failing.narration = true;
+  await narrated(w);
+  // The unlink's update names the post the track no longer knows about, so it must be kept as it was.
+  assert.equal((await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" })).status, 200);
+  assert.equal(w.tracks.get("alice/track-1")!.post, undefined, "the change itself is saved");
+  assert.deepEqual(w.narrations, []);
+  const kept = w.tracks.get("alice/track-1")!.outbox!;
+  assert.deepEqual(brief(kept), [["c-2", "recorded"], ["c-2", "unlinked"]]);
+
+  w.failing.narration = false;
+  const seen = await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(w.narrations, kept, "sent in order, with the times of the changes, not of the sending");
+  assert.equal(w.tracks.get("alice/track-1")!.outbox, undefined);
+  assert.equal(seen.body.track.outbox, undefined);
+  assert.equal(seen.body.track.narrated, undefined, "bookkeeping is not shown to the web app");
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.equal(w.narrations.length, 2, "and not sent again");
+});
+
+test("narration: a later change sends what an earlier failure left behind", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  w.failing.narration = true;
+  await narrated(w);
+  w.failing.narration = false;
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  assert.deepEqual(brief(w.narrations), [["c-2", "recorded"], ["c-2", "unlinked"], ["c-3", "recorded"]]);
+  assert.equal(w.tracks.get("alice/track-1")!.outbox, undefined);
+});
+
+/** A publisher whose copies finish only when the test lets them. */
+function deferredPublisher(w: ReturnType<typeof world>) {
+  const copies: { name: string; finish: () => void }[] = [];
+  w.deps.publisher = { publish: (_sourceKey, name) => new Promise((resolve) => {
+    copies.push({ name, finish: () => resolve(`https://pub.example/${name}`) });
+  }) };
+  return copies;
+}
+/** Lets everything that can run without the test's help do so. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+const exportReady = (w: ReturnType<typeof world>) => {
+  const track = w.tracks.get("alice/track-1")!;
+  w.tracks.set("alice/track-1", { ...track, export: { ...track.export!, status: "READY" } });
+};
+
+test("publish: two looks at a publication whose export is ready copy and report the file once", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await enhancedNarration(w);
+  const copies = deferredPublisher(w);
+  assert.equal((await w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" })).status, 202);
+  exportReady(w);
+
+  const detail = w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  const list = w.call("alice", "GET /tracks");
+  await settle();
+  assert.equal(copies.length, 1, "only the look that claimed the publication copies its file");
+  copies[0]!.finish();
+  const states = [(await detail).body.track.publication.status, (await list).body.tracks[0].publishStatus].sort();
+  assert.deepEqual(states, ["DONE", "PENDING"], "one look published it; the other left it waiting");
+  assert.equal(copies.length, 1);
+  assert.deepEqual(w.narrations.map((n) => [n.contentId, n.status, n.audioUrl]), [["c-2", "published", "https://pub.example/studio.mp3"]]);
+});
+
+test("publish: a copy that finishes after its publication was replaced leaves the newer one waiting", async () => {
+  const w = twoPostWorld();
+  let time = Date.UTC(2026, 0, 1);
+  w.deps.now = () => new Date(time += 1000).toISOString();
+  await enhancedNarration(w);
+  const copies = deferredPublisher(w);
+  const track = () => w.tracks.get("alice/track-1")!;
+  await w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" });
+  const first = track().publication!.jobId;
+  exportReady(w);
+
+  // One look claims the copy and stalls. Its claim goes stale, and a second look takes over and finishes.
+  const stalled = w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  await settle();
+  const again = w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  await settle();
+  assert.equal(copies.length, 1, "a live claim is respected");
+  await again;
+  time += CLAIM_STALE_MS;
+  const takeover = w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  await settle();
+  copies[1]!.finish();
+  assert.equal((await takeover).body.track.publication.status, "DONE");
+  assert.deepEqual(brief(w.narrations), [["c-2", "published"]]);
+
+  // The recording moves to another post, is edited, and is published again: a new request, waiting for a new export.
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  await w.call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 1, end: 2 }] } });
+  assert.equal((await w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" })).status, 202);
+  const second = track().publication!;
+  assert.notEqual(second.jobId, first);
+  assert.deepEqual([second.status, second.contentId, second.exportId], ["PENDING", "c-3", track().export!.exportId]);
+  w.narrations.length = 0;
+
+  // Now the stalled copy of the first request finishes. It no longer holds the publication, so it records nothing.
+  copies[0]!.finish();
+  await stalled;
+  assert.deepEqual(track().publication, second, "the newer request is still waiting, untouched");
+  assert.equal(w.narrations.length, 0, "and Booked is told nothing twice");
+
+  // The newer request then publishes for its own post.
+  exportReady(w);
+  const done = w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  await settle();
+  copies[2]!.finish();
+  assert.deepEqual([(await done).body.track.publication.status, track().publication!.contentId, track().publication!.jobId], ["DONE", "c-3", second.jobId]);
+  assert.deepEqual(w.narrations.map((n) => [n.contentId, n.status, n.audioUrl]), [["c-3", "published", "https://pub.example/second.mp3"]]);
+});
+
+test("publish: a failure seen for a publication that has been replaced does not fail the newer one", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await enhancedNarration(w);
+  let fail = true;
+  w.deps.publisher = { async publish(_sourceKey, name) { if (fail) throw new Error("AccessDenied"); return `https://pub.example/${name}`; } };
+  const track = () => w.tracks.get("alice/track-1")!;
+  await w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" });
+  const stale = structuredClone(track()); // what a slow look read
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "FAILED" } });
+  assert.equal((await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.publication.status, "FAILED");
+
+  fail = false;
+  assert.equal((await w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" })).status, 202);
+  const second = track().publication!;
+  // The slow look's export is the old one, now failed. Its verdict is about a request that is gone.
+  w.deps.tracks.get = async () => ({ ...stale, export: { ...stale.export!, status: "FAILED" } });
+  const get = w.deps.tracks.get;
+  w.deps.tracks.get = async (userId, trackId, options) => (options?.consistent ? track() : get(userId, trackId));
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" });
+  assert.deepEqual(track().publication, second);
+
+  // An export that replaced the one a publication waits for fails it, instead of being published in its place.
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, exportId: "another", status: "READY" } });
+  w.deps.tracks.get = async () => track();
+  const replaced = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.publication;
+  assert.equal(replaced.status, "FAILED");
+  assert.match(replaced.error, /replaced/);
+  assert.deepEqual(w.narrations, []);
+});
+
+test("narration: a change that lost its turn decides again from a read of the row as last written", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await narrated(w);
+  const reads: boolean[] = [];
+  const get = w.deps.tracks.get;
+  w.deps.tracks.get = async (userId, trackId, options) => { reads.push(options?.consistent === true); return get(userId, trackId, options); };
+  w.hooks.beforeCommit = async () => {
+    w.hooks.beforeCommit = undefined;
+    await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+    reads.length = 0;
+  };
+  await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
+  assert.deepEqual(reads, [true], "the one read after losing is a consistent one");
+  assert.equal(w.tracks.get("alice/track-1")!.post!.contentId, "c-3");
+});
+
+test("narration: an update that could not be sent goes out on the schedule, without the recording being opened", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await narrated(w);
+  const second: string = (await w.call("alice", "POST /tracks", { body: { ...upload, contentId: "c-3" } })).body.track.trackId;
+  w.objects.add(w.tracks.get(`alice/${second}`)!.rawKey);
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: second });
+  w.narrations.length = 0;
+  assert.equal(await resendNarrations(w.deps), 0, "nothing is waiting");
+
+  // EventBridge is down while both recordings change.
+  w.failing.narration = true;
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: second });
+  assert.deepEqual([...w.tracks.values()].map((track) => [track.outbox?.length, track.unsent]), [[1, "1"], [1, "1"]]);
+  assert.equal(await resendNarrations(w.deps), 0, "still down: they stay");
+  assert.equal(w.narrations.length, 0);
+
+  w.failing.narration = false;
+  assert.equal(await resendNarrations(w.deps), 2);
+  assert.deepEqual(brief(w.narrations).sort(), [["c-2", "unlinked"], ["c-3", "unlinked"]]);
+  assert.deepEqual([...w.tracks.values()].map((track) => [track.outbox, track.unsent]), [[undefined, undefined], [undefined, undefined]]);
+  assert.equal(await resendNarrations(w.deps), 0, "and nothing is sent twice");
+  assert.equal(w.narrations.length, 2);
+  const shown = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  assert.equal(shown.unsent, undefined);
 });

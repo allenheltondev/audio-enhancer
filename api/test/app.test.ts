@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
-import { CLAIM_STALE_MS, handle, type Deps, type ExportJob, type HttpEvent, type NarrationUpdate, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
+import { CLAIM_STALE_MS, handle, resendNarrations, type Deps, type ExportJob, type HttpEvent, type NarrationUpdate, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
 import { cutsDigest, editsDigest } from "../src/edits.js";
 import { BookedError, type Booked, type BlogPostWithText } from "../src/booked.js";
 
@@ -40,6 +40,9 @@ function world() {
       },
       async get(userId, trackId) { return tracks.get(`${userId}/${trackId}`); },
       async list(userId) { return [...tracks.values()].filter((track) => track.userId === userId); },
+      async unsent(limit) {
+        return [...tracks.values()].filter((track) => track.unsent).slice(0, limit).map(({ userId, trackId }) => ({ userId, trackId }));
+      },
     },
     storage: {
       async presignUpload(key, contentType) { return { url: "https://upload.example", fields: { key, "Content-Type": contentType } }; },
@@ -1436,4 +1439,32 @@ test("narration: a change that lost its turn decides again from a read of the ro
   await w.call("alice", "PUT /tracks/{trackId}/post", { trackId: "track-1", body: { contentId: "c-3" } });
   assert.deepEqual(reads, [true], "the one read after losing is a consistent one");
   assert.equal(w.tracks.get("alice/track-1")!.post!.contentId, "c-3");
+});
+
+test("narration: an update that could not be sent goes out on the schedule, without the recording being opened", async () => {
+  const w = twoPostWorld();
+  ticking(w);
+  await narrated(w);
+  const second: string = (await w.call("alice", "POST /tracks", { body: { ...upload, contentId: "c-3" } })).body.track.trackId;
+  w.objects.add(w.tracks.get(`alice/${second}`)!.rawKey);
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: second });
+  w.narrations.length = 0;
+  assert.equal(await resendNarrations(w.deps), 0, "nothing is waiting");
+
+  // EventBridge is down while both recordings change.
+  w.failing.narration = true;
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: "track-1" });
+  await w.call("alice", "DELETE /tracks/{trackId}/post", { trackId: second });
+  assert.deepEqual([...w.tracks.values()].map((track) => [track.outbox?.length, track.unsent]), [[1, "1"], [1, "1"]]);
+  assert.equal(await resendNarrations(w.deps), 0, "still down: they stay");
+  assert.equal(w.narrations.length, 0);
+
+  w.failing.narration = false;
+  assert.equal(await resendNarrations(w.deps), 2);
+  assert.deepEqual(brief(w.narrations).sort(), [["c-2", "unlinked"], ["c-3", "unlinked"]]);
+  assert.deepEqual([...w.tracks.values()].map((track) => [track.outbox, track.unsent]), [[undefined, undefined], [undefined, undefined]]);
+  assert.equal(await resendNarrations(w.deps), 0, "and nothing is sent twice");
+  assert.equal(w.narrations.length, 2);
+  const shown = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  assert.equal(shown.unsent, undefined);
 });

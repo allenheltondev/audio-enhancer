@@ -113,9 +113,16 @@ Resources:
       AttributeDefinitions:
         - { AttributeName: userId, AttributeType: S }
         - { AttributeName: trackId, AttributeType: S }
+        - { AttributeName: unsent, AttributeType: S }
       KeySchema:
         - { AttributeName: userId, KeyType: HASH }
         - { AttributeName: trackId, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        # Sparse: a track has `unsent` only while it holds narration updates Booked has not been sent.
+        - IndexName: unsent
+          KeySchema:
+            - { AttributeName: unsent, KeyType: HASH }
+          Projection: { ProjectionType: KEYS_ONLY }
 
   Api:
     Type: AWS::Serverless::HttpApi
@@ -248,6 +255,9 @@ Resources:
         UnlinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/post' } }
         OffScript: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/offscript' } }
         Suggestions: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/suggestions' } }
+        # Sends Booked the narration updates an earlier attempt could not, so they do not wait for the recording
+        # to be opened again. The handler tells this event from a request by its source.
+        ResendNarrations: { Type: Schedule, Properties: { Schedule: rate(15 minutes) } }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:

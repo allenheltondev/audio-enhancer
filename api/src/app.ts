@@ -68,6 +68,8 @@ export interface Track {
   narrated?: { seq: number; at: string };
   /** Narration updates saved with the change they describe and not yet confirmed sent to Booked. */
   outbox?: NarrationUpdate[];
+  /** Set exactly while `outbox` holds something. The table's `unsent` index lists these rows for `resendNarrations`. */
+  unsent?: "1";
 }
 
 export interface LinkedPost { contentId: string; title: string; url: string | null; slug?: string | null }
@@ -156,6 +158,8 @@ export interface Deps {
     /** `consistent` reads the row as last written, for deciding again after a guarded write lost. */
     get(userId: string, trackId: string, options?: { consistent?: boolean }): Promise<Track | undefined>;
     list(userId: string): Promise<Track[]>;
+    /** Up to `limit` tracks, of any user, that hold narration updates not yet sent. */
+    unsent(limit: number): Promise<{ userId: string; trackId: string }[]>;
   };
   storage: {
     presignUpload(key: string, contentType: string): Promise<{ url: string; fields: Record<string, string> }>;
@@ -266,16 +270,16 @@ const stampAfter = (now: string, last: string | undefined) => (last && last >= n
 
 /**
  * Sends the updates saved on the track to Booked, oldest first, and forgets them once all are sent. Never fails the
- * caller: what could not be sent stays on the track and goes out the next time the track is read or changed.
- * Booked ignores a repeat, so sending one twice is harmless.
+ * caller: what could not be sent stays on the track and goes out the next time the track is read or changed, or
+ * when `resendNarrations` next runs, whichever is first. Booked ignores a repeat, so sending one twice is harmless.
  */
 async function flushNarration(deps: Pick<Deps, "narration" | "tracks">, track: Track): Promise<Track> {
   if (!track.outbox?.length) return track;
   try {
     for (const update of track.outbox) await deps.narration.report(update);
     // Only while nothing was added meanwhile; otherwise the newer change's send clears them all.
-    await deps.tracks.patchIf(track, { outbox: undefined }, track.narrated?.seq);
-    return { ...track, outbox: undefined };
+    await deps.tracks.patchIf(track, { outbox: undefined, unsent: undefined }, track.narrated?.seq);
+    return { ...track, outbox: undefined, unsent: undefined };
   } catch (error) {
     console.error("Could not report the narration; it will be sent again", error);
     return track;
@@ -308,7 +312,7 @@ async function narrate(
     const updates = quiet || next.status === "UPLOADING" ? [] : posts.map((contentId) => narrationUpdate(next, contentId, at));
     const outbox = [...(current.outbox ?? []), ...updates].slice(-MAX_OUTBOX);
     const committed = await deps.tracks.patchIf(current, {
-      ...fields, narrated: { seq: (current.narrated?.seq ?? 0) + 1, at }, ...(outbox.length ? { outbox } : {}),
+      ...fields, narrated: { seq: (current.narrated?.seq ?? 0) + 1, at }, ...(outbox.length ? { outbox, unsent: "1" as const } : {}),
     }, current.narrated?.seq);
     if (committed) return flushNarration(deps, committed);
     // Read as last written: a read that may lag would show the seq that just lost, and lose again.
@@ -317,6 +321,27 @@ async function narrate(
     current = stored;
   }
   throw new Error("The track kept changing; the change was not saved.");
+}
+
+/** The most tracks one run of `resendNarrations` looks at. The rest wait for the next run. */
+export const RESEND_BATCH = 50;
+
+/**
+ * Sends what earlier attempts could not: the saved updates of every track that still holds some. Runs on a
+ * schedule, so an update that failed to send reaches Booked even if nobody opens the recording again.
+ * Returns how many tracks were left with nothing unsent.
+ */
+export async function resendNarrations(deps: Pick<Deps, "narration" | "tracks">): Promise<number> {
+  let sent = 0;
+  for (const { userId, trackId } of await deps.tracks.unsent(RESEND_BATCH)) {
+    try {
+      const track = await deps.tracks.get(userId, trackId, { consistent: true });
+      if (track?.outbox?.length && !(await flushNarration(deps, track)).outbox) sent++;
+    } catch (error) {
+      console.error("Could not resend the narration of a track", error); // the others still get their turn
+    }
+  }
+  return sent;
 }
 
 /** The idempotency key of one occurrence: the same transition of the same job always gives the same id. */
@@ -709,7 +734,7 @@ async function summarize(deps: Deps, stored: Track) {
 
 async function view(deps: Deps, track: Track) {
   const { userId: _userId, rawKey, enhancedKey, failureKey: _failureKey, transcriptJob: _transcriptJob, export: _export,
-    proofreadJob: _proofreadJob, proofreadCorrections, narrated: _narrated, outbox: _outbox, ...shown } = track;
+    proofreadJob: _proofreadJob, proofreadCorrections, narrated: _narrated, outbox: _outbox, unsent: _unsent, ...shown } = track;
   return {
     ...shown,
     export: track.export ? await exportView(deps, track) : undefined,

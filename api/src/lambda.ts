@@ -9,7 +9,7 @@ import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { putActivity } from "./activity.js";
 import { putNarration } from "./narration.js";
-import { handle, type Deps, type HttpEvent, type HttpResult, type Track } from "./app.js";
+import { handle, resendNarrations, type Deps, type HttpEvent, type HttpResult, type Track } from "./app.js";
 import { createBookedClient } from "./booked.js";
 
 function required(name: string): string {
@@ -94,6 +94,12 @@ const deps: Deps = {
         ExpressionAttributeValues: { ":u": userId } }));
       return ((result.Items ?? []) as Track[]).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
+    async unsent(limit) {
+      // A sparse index: only rows with updates still to send have the attribute, so this reads those rows alone.
+      const result = await db.send(new QueryCommand({ TableName: TABLE, IndexName: "unsent", KeyConditionExpression: "unsent = :y",
+        ExpressionAttributeValues: { ":y": "1" }, Limit: limit }));
+      return (result.Items ?? []) as { userId: string; trackId: string }[];
+    },
   },
   storage: {
     async presignUpload(key, contentType) {
@@ -170,7 +176,11 @@ const deps: Deps = {
   now: () => new Date().toISOString(),
 };
 
-export async function handler(event: HttpEvent): Promise<HttpResult> {
+/** The schedule's event (see ResendNarrations in template.yaml), as opposed to an HTTP request. */
+const scheduled = (event: unknown): boolean => (event as { source?: unknown }).source === "aws.events";
+
+export async function handler(event: HttpEvent): Promise<HttpResult | { resent: number }> {
+  if (scheduled(event)) return { resent: await resendNarrations(deps) };
   try { return await handle(deps, event); }
   catch (error) {
     console.error(error);

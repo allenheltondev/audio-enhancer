@@ -286,6 +286,10 @@ are built from the row as committed and saved on the track (`outbox`) in the sam
 after; what could not be sent stays and goes out the next time the recording is read or changed, in order. Booked
 ignores a repeat. A reload after losing a turn is a consistent read.
 
+So that a failed send does not wait for someone to open the recording, a track with updates still to send carries
+`unsent`, which puts it in the table's sparse `unsent` index. Every 15 minutes the API function runs on a schedule
+(`resendNarrations`), reads up to 50 such tracks from the index and sends what they hold.
+
 A request to publish has its own id (`publication.jobId`) and names the export it waits for
 (`publication.exportId`). When that export is ready, the first look at the track claims the publication
 (`publication.claim`) and only it copies the file and records the outcome. Other looks leave it alone, and a copy

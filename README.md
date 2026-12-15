@@ -257,21 +257,35 @@ Booked shows on a post's page whether it has a narration. It learns that from `N
 
 ```json
 { "userId": "<Cognito sub>", "contentId": "<Booked post id>", "trackId": "<recording id>",
-  "status": "recorded | enhanced | published | unlinked", "audioUrl": "https://… (published only)",
-  "occurredAt": "2026-01-01T00:00:00.000Z" }
+  "status": "recorded | enhanced | published | unlinked", "occurredAt": "2026-01-01T00:00:00.000Z",
+  "audioUrl": "https://…", "publishedAt": "2026-01-01T00:00:00.000Z" }
 ```
+
+Each event says what Booked should hold about one recording for one post: whether it is linked, and the file it
+published for that post.
 
 | When | `status` |
 | --- | --- |
-| A recording is started from a post, or linked to one | `recorded`, or `enhanced` when it already is |
+| The audio of a recording linked to a post has landed, or a recording with audio is linked | `recorded`, or `enhanced` when it already is |
 | Its enhancement finishes | `enhanced` |
-| It is published | `published`, with the public URL |
+| It is published | `published` |
 | It is unlinked, or linked to a different post | `unlinked`, for the post it left |
 
-A recording whose file is public under a post's name reports `published` for that post whenever it reports.
-The event is sent after the change is saved and a failure to send it is logged and dropped, so Booked can be
-behind until the next change; linking the post again repeats the current state. Booked's side is
-`functions/narration-updated` in content-tracking. Both stacks must be in the same account and region.
+- A recording whose upload has not arrived reports nothing: an abandoned upload is not a narration.
+- `audioUrl` and `publishedAt` describe the public file and come with any status. A publication belongs to the post
+  that was linked when publishing started (`publication.contentId`). If the recording has left that post by the time
+  the export finishes, the post still gets the file, with status `unlinked`. `publishedAt` is when the file was
+  copied, however much later the event repeats it.
+- `occurredAt` is the time saved with the change, never the time of sending, and is later for every later change of
+  the same recording, even if the clock stands still. Booked drops an update older than the one it holds.
+
+Changes Booked hears about go through `narrate` in `api/src/app.ts`. Each is written only over the state it was
+decided on (`narrated.seq` on the track), so a slow enhancement check cannot report a post that was unlinked
+meanwhile and two link changes cannot interleave: the loser reads the track again and decides again. The events
+are built from the row as committed and saved on the track (`outbox`) in the same write. They are sent right
+after; what could not be sent stays and goes out the next time the recording is read or changed, in order. Booked
+ignores a repeat. Booked's side is `functions/narration-updated` in content-tracking. Both stacks must be in the
+same account and region.
 
 The web app links back: a linked post has "Open in Booked", and the header's app switcher lists Booked. The
 address is this app's own with `booked` for `audio` (`audio.<domain>` to `booked.<domain>`); set

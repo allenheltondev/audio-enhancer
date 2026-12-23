@@ -386,3 +386,13 @@ unit tests and builds.
 cd api; npm install; npm run verify            # API logic, proofreading (with a fake model), captions, and rendering (runs ffmpeg if installed)
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```
+
+### Scoring detectors and the review journey
+
+`web/src/inspection/scoring.ts` scores detector output against labeled intervals with one fixed rule: matching is one-to-one per category (greedy, best score first), interval events match at IoU >= 0.5 and point events (zero-length labels) match when start times are within 0.25 s. The result is JSON with precision, recall, F1, false positives, timing error by class and false positives on clean tracks. `web/src/inspection/reviewJourney.ts` is the mock-mode scan, review, correction, undo and rescan state machine. Both have automated tests:
+
+```powershell
+cd web; npm install
+npx vitest run src/inspection   # scoring and review-journey tests only
+npm run verify                  # typecheck, all tests, build
+```

@@ -384,5 +384,7 @@ unit tests and builds.
 
 ```powershell
 cd api; npm install; npm run verify            # API logic, proofreading (with a fake model), captions, and rendering (runs ffmpeg if installed)
+cd web; npm install; npm run verify            # web app: typecheck, unit tests, build
+cd web; npm run test -- inspection             # just the inspection tests: detector scoring and the review journey
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```

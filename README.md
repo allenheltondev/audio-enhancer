@@ -386,3 +386,20 @@ unit tests and builds.
 cd api; npm install; npm run verify            # API logic, proofreading (with a fake model), captions, and rendering (runs ffmpeg if installed)
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```
+
+### Scoring detectors and the review journey
+
+`web/src/inspection/scoring.ts` scores predicted detections against labeled intervals. Matching is
+one-to-one per category, greedy best-first. Interval events match at IoU >= 0.5
+(`SCORING_OVERLAP_THRESHOLD`); zero-length labeled (point) events match when the start times differ by
+at most 0.25 s (`SCORING_TIMING_TOLERANCE_SECONDS`). The result is JSON: per-class and overall
+precision, recall, f1 and absolute start-time error (count, mean, median, max), plus false positives
+on clean tracks (`cleanTrackIds`).
+
+`web/src/inspection/reviewJourney.ts` is the mock-mode scan, review, correction, undo and rescan
+journey as a pure state machine. Both are covered by unit tests:
+
+```powershell
+cd web; npx vitest run src/inspection   # scoring and review-journey tests
+cd web; npm run verify                  # typecheck, all tests, build
+```

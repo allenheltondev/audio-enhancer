@@ -19,7 +19,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Word } from "../api/types";
 import { Button, Spinner } from "@readysetcloud/ui";
-import { AlertIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
+import { AlertIcon, MicIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
 import { INSERT_DEFAULT, INSERT_MAX, INSERT_MIN, PAUSE_KEEP_MIN, PAUSE_SHORT, findPauses, type EditState, type Pause } from "./cuts";
 import { findWordIndex, formatTime, groupParagraphs, speakerLabels, type Paragraph } from "./timeline";
 
@@ -52,6 +52,8 @@ interface Props {
   focus?: { first: number; last: number };
   /** One voice reading (a narration of a post): speakers are neither labeled nor used to break paragraphs. */
   solo?: boolean;
+  /** Re-record the selected words (a word range, inclusive). */
+  onRerecord?(first: number, last: number): void;
 }
 
 /** The open pause editor: which marker. */
@@ -64,7 +66,7 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false, onRerecord }: Props) {
   const deleted = state.deleted;
   const paragraphs = useMemo(() => groupParagraphs(words, { bySpeaker: !solo }), [words, solo]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
@@ -219,6 +221,11 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
           {removed > 0 && (
             <button onClick={() => edit("restore")}>
               <RestoreIcon size={14} /> Restore
+            </button>
+          )}
+          {onRerecord && (
+            <button onClick={() => onRerecord(selection.range!.first, selection.range!.last)} title="Rehearse the lead-in, then re-record these words">
+              <MicIcon size={14} /> Re-record
             </button>
           )}
           {selection.range.last + 1 < words.length && (

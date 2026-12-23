@@ -13,6 +13,9 @@ import { useOffScript } from "../transcript/useOffScript";
 import { isCut, wordsOf, type SuggestedEdit } from "../transcript/suggestions";
 import { SuggestionsPanel } from "../transcript/SuggestionsPanel";
 import { useSuggestions } from "../transcript/useSuggestions";
+import { RehearsalPanel } from "../punchroll/RehearsalPanel";
+import { selectionFromWords, type Selection } from "../punchroll/rehearsal";
+import { useRehearsal } from "../punchroll/useRehearsal";
 import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { nextStep, type NextStep, type NextTarget } from "./nextStep";
@@ -28,6 +31,15 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const edits = useEdits(api, trackId, words, track?.cuts, track?.inserts);
   const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl },
     { onExpired: () => void reload(), cuts: edits.cuts, inserts: edits.inserts });
+  const rehearsal = useRehearsal(player);
+  const rehearseDuration = player.duration || (words?.length ? words[words.length - 1]!.end : 0);
+  const rehearse = useCallback((selection: Selection) => {
+    void rehearsal.start({ selection, duration: rehearseDuration, cuts: edits.cuts, inserts: edits.inserts });
+  }, [rehearsal.start, rehearseDuration, edits.cuts, edits.inserts]);
+  const rerecordWords = useCallback((first: number, last: number) => {
+    const picked = selectionFromWords(words, first, last);
+    if (picked.ok) rehearse(picked.selection);
+  }, [words, rehearse, rehearsal.start]);
   const activeIndex = useMemo(() => (words ? findWordIndex(words, player.time) : -1), [words, player.time]);
   const fillers = useMemo(() => (words ? findFillers(words) : []), [words]);
   const remainingFillers = fillers.filter((i) => !edits.deleted.has(i));
@@ -165,6 +177,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 </div>
               )}
 
+              <RehearsalPanel snapshot={rehearsal.snapshot} retry={() => void rehearsal.retry()} cancel={rehearsal.cancel} close={rehearsal.close} />
+
               {track.transcriptStatus === "READY" && (
                 transcript.error ? (
                   <ErrorState heading="Couldn't load the transcript" message={transcript.error} action={{ label: "Retry", onClick: transcript.retry }} />
@@ -181,7 +195,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                           open={(p) => { setPanel(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
-                        onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
+                        onWordClick={(i) => player.seek(words[i]!.start)} onRerecord={rerecordWords} onRevert={revertCorrection}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
                         onEdit={(action, first, last) => {
@@ -231,7 +245,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
             state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
             change={(fn) => { setNotice(undefined); return edits.change(fn); }}
             setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
-            seek={timelineSeek} />
+            seek={timelineSeek} rerecord={(start, end) => rehearse({ start, end })} />
         )}
         <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
           enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}

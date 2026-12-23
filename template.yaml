@@ -255,6 +255,12 @@ Resources:
         UnlinkPost: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/post' } }
         OffScript: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/offscript' } }
         Suggestions: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/suggestions' } }
+        # Punch-and-roll takes (#25): short re-recorded passages, stored per track.
+        BeginTakeUpload: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/takes' } }
+        FinalizeTake: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: POST, Path: '/tracks/{trackId}/takes/{takeId}/finalize' } }
+        ListTakes: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/takes' } }
+        PlayTake: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: GET, Path: '/tracks/{trackId}/takes/{takeId}/playback' } }
+        DiscardTake: { Type: HttpApi, Properties: { ApiId: !Ref Api, Method: DELETE, Path: '/tracks/{trackId}/takes/{takeId}' } }
         # Sends Booked the narration updates an earlier attempt could not, so they do not wait for the recording
         # to be opened again. The handler tells this event from a request by its source.
         ResendNarrations: { Type: Schedule, Properties: { Schedule: rate(15 minutes) } }

@@ -4,6 +4,9 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
+import { RehearsalBar } from "../punchroll/RehearsalBar";
+import { useRehearsal } from "../punchroll/useRehearsal";
+import { selectionFromWords } from "../punchroll/rehearsal";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
@@ -28,6 +31,22 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const edits = useEdits(api, trackId, words, track?.cuts, track?.inserts);
   const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl },
     { onExpired: () => void reload(), cuts: edits.cuts, inserts: edits.inserts });
+  const rehearsal = useRehearsal(player, edits.cuts, edits.inserts);
+  /** Rehearse re-recording a transcript word selection: plan from the words, then start. */
+  const rehearseWords = useCallback((first: number, last: number) => {
+    if (!words) return;
+    const sel = selectionFromWords(words, first, last);
+    if (!sel.ok) { setNotice(sel.message); return; }
+    setNotice(undefined);
+    const duration = player.duration || words[words.length - 1]!.end;
+    void rehearsal.start({ selection: sel.selection, duration });
+  }, [words, player.duration, rehearsal]);
+  /** Rehearse re-recording a timeline range selection. */
+  const rehearseRange = useCallback((range: { start: number; end: number }) => {
+    setNotice(undefined);
+    const duration = player.duration || (words?.length ? words[words.length - 1]!.end : 0);
+    void rehearsal.start({ selection: range, duration });
+  }, [player.duration, words, rehearsal]);
   const activeIndex = useMemo(() => (words ? findWordIndex(words, player.time) : -1), [words, player.time]);
   const fillers = useMemo(() => (words ? findFillers(words) : []), [words]);
   const remainingFillers = fillers.filter((i) => !edits.deleted.has(i));
@@ -182,6 +201,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
+                        onRehearse={rehearseWords}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
                         onEdit={(action, first, last) => {
@@ -231,7 +251,12 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
             state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
             change={(fn) => { setNotice(undefined); return edits.change(fn); }}
             setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
+            onRehearse={rehearseRange}
             seek={timelineSeek} />
+        )}
+        {rehearsal.active && (
+          <RehearsalBar snapshot={rehearsal.snapshot} cancel={rehearsal.cancel}
+            retry={() => void rehearsal.retry()} dismiss={rehearsal.dismiss} />
         )}
         <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
           enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}

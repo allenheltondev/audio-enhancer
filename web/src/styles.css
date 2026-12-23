@@ -434,6 +434,25 @@
   .bottom-dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; }
   /* As wide as the page above it, so the player lines up with the transcript and the side panel. */
   .bottom-dock-wide { --player-w: 78rem; }
+
+  /* The punch-and-roll rehearsal bar, docked above the player. */
+  .rehearsal-bar {
+    max-width: var(--player-w, 56rem); margin: 0 auto; padding: 0.5rem clamp(0.75rem, 4vw, 2rem);
+    display: flex; align-items: center; gap: 0.75rem;
+    background: rgb(var(--surface) / 0.97); backdrop-filter: saturate(1.4) blur(12px);
+    border-top: 1px solid rgb(var(--border)); font-size: 0.8125rem;
+  }
+  .rehearsal-countdown {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 2rem; height: 2rem; flex: none; border-radius: var(--radius-full);
+    background: rgb(var(--foreground)); color: rgb(var(--background));
+    font: 700 1rem/1 var(--font-mono);
+  }
+  .rehearsal-info { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rehearsal-muted { color: rgb(var(--muted-foreground)); }
+  .rehearsal-error { color: rgb(var(--error-600)); white-space: normal; }
+  .rehearsal-ready .rehearsal-info > svg { color: rgb(var(--error-500)); }
+
   .player-bar {
     position: relative;
     padding-bottom: env(safe-area-inset-bottom);

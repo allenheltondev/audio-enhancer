@@ -4,6 +4,9 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
+import { RehearsalPanel } from "../punchroll/RehearsalPanel";
+import { usePunchRehearsal } from "../punchroll/usePunchRehearsal";
+import { selectionFromWords } from "../punchroll/rehearsal";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
@@ -63,6 +66,20 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const [reveal, setReveal] = useState(0);
   const timelineSeek = useCallback((time: number) => { player.seek(time); setReveal((n) => n + 1); }, [player.seek]);
   const showTimeline = timelineOpen && !!track?.rawUrl;
+  // Punch-and-roll rehearsal (#21): re-record a selected passage after hearing its lead-in.
+  const rehearsal = usePunchRehearsal(player, { cuts: edits.cuts, inserts: edits.inserts },
+    player.duration || (words?.length ? words[words.length - 1]!.end : 0));
+  const [rehearsalDismissed, setRehearsalDismissed] = useState(false);
+  const rehearseWords = useCallback((first: number, last: number) => {
+    const r = selectionFromWords(words, first, last);
+    if (r.ok) { setRehearsalDismissed(false); void rehearsal.rehearse(r.selection); }
+    else setNotice(r.message);
+  }, [words, rehearsal.rehearse]);
+  const rehearseRange = useCallback((start: number, end: number) => {
+    setRehearsalDismissed(false);
+    void rehearsal.rehearse({ start, end });
+  }, [rehearsal.rehearse]);
+  const showRehearsal = rehearsal.active && !rehearsalDismissed;
   // The page's bottom padding and the floating "Follow playback" button make room for the open timeline.
   useEffect(() => {
     const root = document.documentElement.style;
@@ -182,6 +199,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
+                        onReRecord={track.rawUrl ? rehearseWords : undefined}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
                         onEdit={(action, first, last) => {
@@ -231,7 +249,12 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
             state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
             change={(fn) => { setNotice(undefined); return edits.change(fn); }}
             setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
-            seek={timelineSeek} />
+            seek={timelineSeek}
+            onReRecord={rehearseRange} />
+        )}
+        {showRehearsal && (
+          <RehearsalPanel snapshot={rehearsal.snapshot} cancel={rehearsal.cancel}
+            retry={() => void rehearsal.retry()} dismiss={() => setRehearsalDismissed(true)} />
         )}
         <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
           enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}

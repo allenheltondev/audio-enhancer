@@ -14,7 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Button, Spinner } from "@readysetcloud/ui";
 import type { Cut, Word } from "../api/types";
 import type { SourceKey } from "../player/usePlayer";
-import { FitIcon, RestoreIcon, ScissorsIcon, ZoomInIcon, ZoomOutIcon } from "../components/icons";
+import { FitIcon, MicIcon, RestoreIcon, ScissorsIcon, ZoomInIcon, ZoomOutIcon } from "../components/icons";
 import { INSERT_MAX, INSERT_MIN, MIN_CUT, addCut, removeCut, setCutRange, type CutInfo, type EditState } from "../transcript/cuts";
 import { formatTime } from "../transcript/timeline";
 import type { Change } from "../transcript/useEdits";
@@ -56,6 +56,8 @@ interface Props {
   setInsert(before: number, duration: number | undefined): boolean;
   /** Moves the playhead and brings the transcript to it. */
   seek(time: number): void;
+  /** Rehearse re-recording the selected range (seconds, original time). */
+  onReRecord?(start: number, end: number): void;
 }
 
 type Selected = { kind: "range"; start: number; end: number } | { kind: "cut"; start: number; end: number } | { kind: "insert"; before: number };
@@ -65,7 +67,7 @@ type Drag =
   | { kind: "edge"; pointer: number; cut: CutInfo; edge: "start" | "end"; range: Cut };
 
 export function Timeline(props: Props) {
-  const { trackId, url, source, time, duration, playing, words, activeIndex, editable, state, deleted, partly, infos, change, setInsert, seek } = props;
+  const { trackId, url, source, time, duration, playing, words, activeIndex, editable, state, deleted, partly, infos, change, setInsert, seek, onReRecord } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
@@ -388,6 +390,12 @@ export function Timeline(props: Props) {
             <>
               <span className="tl-info">Selected {seconds(rangeSel.end - rangeSel.start)} <span className="tl-muted">{preciseTime(rangeSel.start)}–{preciseTime(rangeSel.end)}</span></span>
               <Button variant="ghost" size="sm" onClick={cutSelection} disabled={!editable} title="Delete or Backspace"><ScissorsIcon /> Cut</Button>
+              {onReRecord && (
+                <Button variant="ghost" size="sm" onClick={() => { onReRecord(rangeSel.start, rangeSel.end); setSelected(undefined); }}
+                  title="Rehearse re-recording the selected range">
+                  <MicIcon /> Re-record
+                </Button>
+              )}
               <Button variant="ghost" size="sm" onClick={() => setSelected(undefined)}>Clear</Button>
             </>
           ) : selectedCut ? (

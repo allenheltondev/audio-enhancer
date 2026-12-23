@@ -19,7 +19,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Word } from "../api/types";
 import { Button, Spinner } from "@readysetcloud/ui";
-import { AlertIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
+import { AlertIcon, MicIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
 import { INSERT_DEFAULT, INSERT_MAX, INSERT_MIN, PAUSE_KEEP_MIN, PAUSE_SHORT, findPauses, type EditState, type Pause } from "./cuts";
 import { findWordIndex, formatTime, groupParagraphs, speakerLabels, type Paragraph } from "./timeline";
 
@@ -42,6 +42,8 @@ interface Props {
   onInsert(before: number, duration: number | undefined): void;
   /** Put back what Transcribe heard for a corrected word. */
   onRevert(index: number): Promise<void>;
+  /** Rehearse re-recording the selected words first..last (inclusive). */
+  onReRecord?(first: number, last: number): void;
   /** Words a cut covers only part of (a timeline cut that splits them). */
   partly?: ReadonlySet<number>;
   /** Changes when the playhead was moved elsewhere (the timeline): the view scrolls to the active word. */
@@ -64,7 +66,7 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, onReRecord, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
   const deleted = state.deleted;
   const paragraphs = useMemo(() => groupParagraphs(words, { bySpeaker: !solo }), [words, solo]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
@@ -224,6 +226,12 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
           {selection.range.last + 1 < words.length && (
             <button onClick={addPause} title="Insert silence after the selected words">
               <PauseAddIcon /> Add pause
+            </button>
+          )}
+          {onReRecord && kept > 0 && (
+            <button onClick={() => { onReRecord(selection.range!.first, selection.range!.last); getSelection()?.removeAllRanges(); }}
+              title="Rehearse re-recording the selected words">
+              <MicIcon size={14} /> Re-record
             </button>
           )}
         </div>

@@ -139,6 +139,13 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `GET /posts/{contentId}/script` | What a narrator reads from that post: `{contentId, title, script, markdown}`. `script` is the post's text without code, images and markup; `markdown` is the post with its shortcodes cleaned up, which the recorder renders. |
 | `PUT /tracks/{trackId}/post` with `{"contentId"}` | Links the blog post the recording narrates; returns the track with `post: {contentId, title, url}`. Does not proofread again by itself |
 | `DELETE /tracks/{trackId}/post` | Unlinks it; returns the track |
+| `POST /tracks/{trackId}/takes` with `{"contentType", "sizeBytes", "expectedRevision"?}` | Begins a punch-and-roll take: 201 with the take (`uploading`) and `upload` for a browser form POST to S3 (100 MB limit; audio/wav, audio/mpeg, audio/mp4, audio/x-m4a, audio/webm). 404 for a track that is not yours, 409 for a stale `expectedRevision`, 415 for an unsupported type |
+| `POST /tracks/{trackId}/takes/{takeId}/finalize` | Checks the uploaded object, decodes it and marks the take `ready` with its `durationSeconds`; 409 until the object is there (retryable), 422 for undecodable media (the take is `failed` and a later finalize retries). Repeating it changes nothing |
+| `GET /tracks/{trackId}/takes` | The track's `uploading` and `ready` takes, oldest first |
+| `GET /tracks/{trackId}/takes/{takeId}/playback` | 200 with the take and a playback `url` once it is `ready`; 409 before |
+| `DELETE /tracks/{trackId}/takes/{takeId}` | Discards the take and deletes its object; 409 while the track's edits reference it |
+
+The five take routes answer 501 until the take store, storage and decoder are wired into the API.
 
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
 Stereo input is mixed to mono.

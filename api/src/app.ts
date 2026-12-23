@@ -7,6 +7,7 @@ import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
+import type { TakeService } from "./takes.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat, Insert };
@@ -201,6 +202,8 @@ export interface Deps {
   };
   /** The Booked API, or undefined when the stack has no BookedApiUrl (linking blog posts is off). */
   booked?: Booked;
+  /** Punch-and-roll takes, or undefined when the stack has no take store wired (the take routes answer 501). */
+  takes?: TakeService;
   newId(): string;
   now(): string;
 }
@@ -768,6 +771,7 @@ function bookedError(cause: unknown): HttpResult {
 }
 
 const BOOKED_OFF = "Linking blog posts is not set up (no Booked API URL).";
+const TAKES_OFF = "Takes are not set up for this app.";
 
 /** Reads a post from Booked and saves its spoken text for the track, or answers why it cannot be linked. */
 async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentId: string): Promise<LinkedPost | HttpResult> {
@@ -1012,6 +1016,46 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!track) return error(404, "Track not found.");
       const updated = await narrate(deps, track, (current) => (current.post ? { post: undefined } : undefined));
       return json(200, { track: await view(deps, updated) });
+    }
+    case "POST /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const body = parseBody(event);
+      const result = await deps.takes.beginUpload({
+        userId, trackId,
+        contentType: body?.contentType as string,
+        sizeBytes: body?.sizeBytes as number,
+        expectedRevision: body?.expectedRevision as number | undefined,
+      });
+      if (!result.ok) return error(result.status, result.message);
+      return json(201, { take: result.take, upload: result.upload });
+    }
+    case "POST /tracks/{trackId}/takes/{takeId}/finalize": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const body = parseBody(event);
+      const result = await deps.takes.finalize({
+        userId, trackId, takeId: event.pathParameters?.takeId ?? "",
+        expectedRevision: body?.expectedRevision as number | undefined,
+      });
+      if (!result.ok) return error(result.status, result.message);
+      return json(200, { take: result.take });
+    }
+    case "GET /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const result = await deps.takes.list({ userId, trackId });
+      if (!result.ok) return error(result.status, result.message);
+      return json(200, { takes: result.takes });
+    }
+    case "GET /tracks/{trackId}/takes/{takeId}/playback": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const result = await deps.takes.playback({ userId, trackId, takeId: event.pathParameters?.takeId ?? "" });
+      if (!result.ok) return error(result.status, result.message);
+      return json(200, { take: result.take, url: result.url });
+    }
+    case "DELETE /tracks/{trackId}/takes/{takeId}": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const result = await deps.takes.discard({ userId, trackId, takeId: event.pathParameters?.takeId ?? "" });
+      if (!result.ok) return error(result.status, result.message);
+      return json(200, { take: result.take });
     }
     default:
       return error(404, "Not found.");

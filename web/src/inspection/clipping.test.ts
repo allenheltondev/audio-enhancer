@@ -19,7 +19,7 @@ describe("detectClipping", () => {
       const f = detectClipping([d], SR);
       expect(f).toHaveLength(1);
       expect(f[0]).toMatchObject({ category: "clipping", channel: 0, evidence: { peak } });
-      expect(f[0].interval).toEqual({ startSeconds: 0.1, endSeconds: 0.11 });
+      expect(f[0]!.interval).toEqual({ startSeconds: 0.1, endSeconds: 0.11 });
     }
   });
 
@@ -39,7 +39,7 @@ describe("detectClipping", () => {
     for (let i = 0; i < d.length; i++) d[i] = Math.max(-1, Math.min(1, 1.5 * Math.sin((2 * Math.PI * 200 * i) / SR)));
     const f = detectClipping([d], SR);
     expect(f).toHaveLength(1);
-    expect(f[0].evidence.peak).toBe(1);
+    expect(f[0]!.evidence.peak).toBe(1);
   });
 
   it("keeps distant events separate", () => {
@@ -53,14 +53,14 @@ describe("detectClipping", () => {
     const q = buf();
     const f = detectClipping([l, q, r], SR);
     expect(f.map((x) => x.channel)).toEqual([0, 2]);
-    expect(f[1].evidence.peak).toBeCloseTo(0.995);
+    expect(f[1]!.evidence.peak).toBeCloseTo(0.995);
   });
 
   it("detects events across common chunk boundaries", () => {
     const d = buf(); fill(d, 4090, 4110, 1);
     const f = detectClipping([d], SR);
     expect(f).toHaveLength(1);
-    expect(f[0].interval.startSeconds).toBeCloseTo(4090 / SR);
-    expect(f[0].interval.endSeconds).toBeCloseTo(4110 / SR);
+    expect(f[0]!.interval.startSeconds).toBeCloseTo(4090 / SR);
+    expect(f[0]!.interval.endSeconds).toBeCloseTo(4110 / SR);
   });
 });

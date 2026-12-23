@@ -13,6 +13,9 @@ import { useOffScript } from "../transcript/useOffScript";
 import { isCut, wordsOf, type SuggestedEdit } from "../transcript/suggestions";
 import { SuggestionsPanel } from "../transcript/SuggestionsPanel";
 import { useSuggestions } from "../transcript/useSuggestions";
+import { RehearsalPanel } from "../punchroll/RehearsalPanel";
+import { selectionFromWords, type Selection } from "../punchroll/rehearsal";
+import { usePunchRehearsal } from "../punchroll/usePunchRehearsal";
 import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { nextStep, type NextStep, type NextTarget } from "./nextStep";
@@ -35,6 +38,14 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const offScript = useOffScript(api, track, words);
   const offScriptSet = useMemo(() => new Set(offScript.flagged), [offScript.flagged]);
   const suggestions = useSuggestions(api, track, words, offScript.flagged);
+  const punch = usePunchRehearsal(player);
+  const [punchOpen, setPunchOpen] = useState(false);
+  const rerecord = useCallback((selection: { ok: true; selection: Selection } | { ok: false; code: string; message: string }) => {
+    if (!selection.ok) { setNotice(selection.message); return; }
+    setPunchOpen(true);
+    const total = player.duration || (words?.length ? words[words.length - 1]!.end : 0);
+    void punch.start({ selection: selection.selection, duration: total, cuts: edits.cuts, inserts: edits.inserts });
+  }, [punch.start, player.duration, words, edits.cuts, edits.inserts]);
   const [selectedId, setSelectedId] = useState<string>();
   const selectedEdit = suggestions.edits.find((edit) => edit.id === selectedId);
   const suggestedSet = useMemo(() => {
@@ -179,7 +190,10 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                         actions={track.publishEnabled && track.rawUrl && <PublishButton size="sm" track={track} pending={!!pending.publish} unsaved={edits.saveState === "saving" || edits.saveState === "failed"}
                           outdated={outdated} publish={() => void run("publish") /* the panel is at the top of the page: leave the view alone */}
                           open={(p) => { setPanel(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />} />
-                      <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
+                      {punchOpen && punch.snapshot.state !== "idle" && (
+                        <RehearsalPanel snapshot={punch.snapshot} cancel={punch.cancel} retry={() => void punch.retry()} close={() => { punch.cancel(); setPunchOpen(false); }} />
+                      )}
+                      <TranscriptView onRerecord={(first, last) => rerecord(selectionFromWords(words, first, last))} words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
@@ -231,7 +245,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
             state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
             change={(fn) => { setNotice(undefined); return edits.change(fn); }}
             setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
-            seek={timelineSeek} />
+            seek={timelineSeek}
+            onRerecord={(start, end) => rerecord({ ok: true, selection: { start, end } })} />
         )}
         <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
           enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}

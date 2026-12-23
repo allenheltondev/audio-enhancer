@@ -572,3 +572,8 @@
 
   @keyframes pop { from { opacity: 0; transform: translate(-50%, calc(-100% - 4px)); } }
 }
+
+.rehearsal { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
+.rehearsal p { margin: 0; }
+.rehearsal-actions { display: flex; gap: 0.5rem; margin-left: auto; }
+.rehearsal-countdown { font-size: 1.5rem; font-variant-numeric: tabular-nums; }

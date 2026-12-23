@@ -13,6 +13,8 @@ import { useOffScript } from "../transcript/useOffScript";
 import { isCut, wordsOf, type SuggestedEdit } from "../transcript/suggestions";
 import { SuggestionsPanel } from "../transcript/SuggestionsPanel";
 import { useSuggestions } from "../transcript/useSuggestions";
+import { RehearsalPanel } from "../punchroll/RehearsalPanel";
+import { useRehearsal } from "../punchroll/useRehearsal";
 import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { nextStep, type NextStep, type NextTarget } from "./nextStep";
@@ -28,6 +30,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const edits = useEdits(api, trackId, words, track?.cuts, track?.inserts);
   const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl },
     { onExpired: () => void reload(), cuts: edits.cuts, inserts: edits.inserts });
+  const rehearsal = useRehearsal(player, edits.cuts, edits.inserts, player.duration || (words?.length ? words[words.length - 1]!.end : 0));
   const activeIndex = useMemo(() => (words ? findWordIndex(words, player.time) : -1), [words, player.time]);
   const fillers = useMemo(() => (words ? findFillers(words) : []), [words]);
   const remainingFillers = fillers.filter((i) => !edits.deleted.has(i));
@@ -180,7 +183,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                           outdated={outdated} publish={() => void run("publish") /* the panel is at the top of the page: leave the view alone */}
                           open={(p) => { setPanel(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
-                        partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
+                        partly={edits.partly} reveal={reveal} onRerecord={(first, last) => rehearsal.rehearseWords(words, first, last)} suggested={suggestedSet} focus={focus} solo={!!track.post}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
@@ -223,6 +226,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
       </main>
       <audio ref={player.audioRef} preload="auto" />
       <div className={`bottom-dock${showTimeline ? " bottom-dock-timeline" : ""}${showSuggestions ? " bottom-dock-wide" : ""}`}>
+        {rehearsal.active && <RehearsalPanel rehearsal={rehearsal} />}
         {showTimeline && track && (
           <Timeline trackId={track.trackId} source={player.source}
             url={player.source === "enhanced" ? track.enhancedUrl : track.rawUrl}
@@ -231,7 +235,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
             state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
             change={(fn) => { setNotice(undefined); return edits.change(fn); }}
             setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
-            seek={timelineSeek} />
+            seek={timelineSeek} onRerecord={(start, end) => rehearsal.rehearseRange({ start, end })} />
         )}
         <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
           enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}

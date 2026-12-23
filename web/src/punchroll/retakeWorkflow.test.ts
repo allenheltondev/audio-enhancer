@@ -70,9 +70,9 @@ describe("RetakeWorkflow", () => {
   it("returns snapshot copies", () => {
     const w = setup();
     const s = w.snapshot();
-    s.takes[0].words.push({ text: "z", start: 0, end: 1 });
+    s.takes[0]!.words.push({ text: "z", start: 0, end: 1 });
     s.takes.pop();
     expect(w.snapshot().takes).toHaveLength(2);
-    expect(w.snapshot().takes[0].words).toHaveLength(2);
+    expect(w.snapshot().takes[0]!.words).toHaveLength(2);
   });
 });

@@ -7,6 +7,7 @@ import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
+import type { TakeService } from "./takes.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat, Insert };
@@ -143,6 +144,8 @@ export const INSERT_MIN = 0.1;
 export const INSERT_MAX = 5;
 
 export interface Deps {
+  /** The take service. Without it the take routes answer 501. */
+  takes?: TakeService;
   tracks: {
     put(track: Track): Promise<void>;
     /**
@@ -784,10 +787,47 @@ async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentI
   return { contentId: post.contentId, title: post.title, url: post.url, slug: post.slug };
 }
 
+async function handleTakes(takes: TakeService | undefined, event: HttpEvent, userId: string, trackId: string): Promise<HttpResult> {
+  if (!takes) return error(501, "Takes are not available.");
+  const takeId = event.pathParameters?.takeId ?? "";
+  const refused = (r: { status: number; message: string }) => error(r.status, r.message);
+  switch (event.routeKey) {
+    case "POST /tracks/{trackId}/takes": {
+      const body = parseBody(event);
+      const r = await takes.beginUpload({ userId, trackId, contentType: body?.contentType as string, sizeBytes: body?.sizeBytes as number, expectedRevision: body?.expectedRevision as number | undefined });
+      return r.ok ? json(201, { take: r.take, upload: r.upload }) : refused(r);
+    }
+    case "POST /tracks/{trackId}/takes/{takeId}/finalize": {
+      const raw = event.isBase64Encoded ? Buffer.from(event.body ?? "", "base64").toString("utf8") : event.body ?? "";
+      const body = parseBody(event);
+      // A body that is present but not a JSON object is passed on as an invalid revision, so it is refused after the ownership check.
+      const expectedRevision = raw.trim() === "" ? undefined : body ? (body.expectedRevision as number | undefined) : (NaN as number);
+      const r = await takes.finalize({ userId, trackId, takeId, expectedRevision });
+      return r.ok ? json(200, { take: r.take }) : refused(r);
+    }
+    case "GET /tracks/{trackId}/takes": {
+      const r = await takes.list({ userId, trackId });
+      return r.ok ? json(200, { takes: r.takes }) : refused(r);
+    }
+    case "GET /tracks/{trackId}/takes/{takeId}/playback": {
+      const r = await takes.playback({ userId, trackId, takeId });
+      return r.ok ? json(200, { take: r.take, url: r.url }) : refused(r);
+    }
+    case "DELETE /tracks/{trackId}/takes/{takeId}": {
+      const r = await takes.discard({ userId, trackId, takeId });
+      return r.ok ? json(200, { take: r.take }) : refused(r);
+    }
+    default:
+      return error(404, "Not found.");
+  }
+}
+
 export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> {
   const userId = event.requestContext.authorizer?.jwt?.claims?.sub;
   if (typeof userId !== "string" || userId.length === 0) return error(401, "Authentication is required.");
   const trackId = event.pathParameters?.trackId ?? "";
+
+  if (event.routeKey.includes("/takes")) return handleTakes(deps.takes, event, userId, trackId);
 
   switch (event.routeKey) {
     case "POST /tracks": {

@@ -32,7 +32,7 @@ function fake(opts: { supported?: string[]; deny?: boolean; empty?: boolean; noA
         ondataavailable: null,
         onstop: null,
         onerror: null,
-      } as CaptureRecorder & { opts: { mimeType?: string } };
+      } as unknown as CaptureRecorder & { opts: { mimeType?: string }; state: string };
       recorders.push(r);
       return r;
     }),

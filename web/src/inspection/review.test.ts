@@ -23,7 +23,7 @@ describe("reviewFindings", () => {
     expect(r[0]?.marker).toMatchObject({ leftPx: 100, widthPx: 200, lane: 0 });
     expect(r[1]?.marker).toMatchObject({ widthPx: 2, lane: 1 });
     expect(r[2]?.marker.lane).toBe(0);
-    expect(reviewFindings([f("a", 1, 2)]).rows[0].marker.widthPx).toBe(40);
+    expect(reviewFindings([f("a", 1, 2)]).rows[0]?.marker.widthPx).toBe(40);
   });
   it("maps through cuts and inserts without moving source times", () => {
     const r = reviewFindings([f("a", 10, 12)], { cuts: [{ startSeconds: 2, endSeconds: 5 }], inserts: [{ atSeconds: 8, durationSeconds: 1 }] }).rows[0];
@@ -32,7 +32,7 @@ describe("reviewFindings", () => {
   it("auditions the selection with clamped context", () => {
     const res = reviewFindings([f("a", 1, 9)], { selectedId: "a", durationSeconds: 10 });
     expect(res.audition).toEqual({ startSeconds: 0, endSeconds: 10 });
-    expect(res.rows[0].selected).toBe(true);
+    expect(res.rows[0]?.selected).toBe(true);
     const gone = reviewFindings([f("a", 1, 2, { category: "x" })], { selectedId: "a", categories: ["y"] });
     expect(gone).toMatchObject({ selectedId: null, audition: null });
     expect(reviewFindings([f("a", 1, 2)], { selectedId: "zz" }).audition).toBeNull();

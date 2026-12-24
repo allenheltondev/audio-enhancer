@@ -23,7 +23,7 @@
 import type { Cut, Edits, Insert, Word } from "../api/types";
 
 /** Slack for times that went through rounding (the API and transcript keep milliseconds). */
-const EPSILON = 0.0005;
+export const EPSILON = 0.0005;
 
 /**
  * The cut list for a set of deleted words. A run of deleted words is cut from its first word's

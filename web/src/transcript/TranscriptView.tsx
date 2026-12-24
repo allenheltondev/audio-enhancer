@@ -20,6 +20,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import type { Word } from "../api/types";
 import { Button, Spinner } from "@readysetcloud/ui";
 import { AlertIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
+import { RerecordLabel } from "../punchroll/RehearsalPanel";
 import { INSERT_DEFAULT, INSERT_MAX, INSERT_MIN, PAUSE_KEEP_MIN, PAUSE_SHORT, findPauses, type EditState, type Pause } from "./cuts";
 import { findWordIndex, formatTime, groupParagraphs, speakerLabels, type Paragraph } from "./timeline";
 
@@ -36,6 +37,8 @@ interface Props {
   onWordClick(index: number): void;
   /** Delete or restore words first..last (inclusive). */
   onEdit(action: "delete" | "restore", first: number, last: number): void;
+  /** Rehearse a punch-in over words first..last (inclusive). */
+  onRerecord(first: number, last: number): void;
   /** Keep `keep` seconds of the pause after word `after`; undefined restores it. */
   onPause(after: number, keep: number | undefined): void;
   /** Add (or change) silence before word `before`; undefined removes it. */
@@ -64,7 +67,7 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onRerecord, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
   const deleted = state.deleted;
   const paragraphs = useMemo(() => groupParagraphs(words, { bySpeaker: !solo }), [words, solo]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
@@ -146,6 +149,12 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
     onEdit(action, selection.range.first, selection.range.last);
     getSelection()?.removeAllRanges();
   };
+  const rerecord = () => {
+    if (!selection.range) return;
+    settle();
+    onRerecord(selection.range.first, selection.range.last);
+    getSelection()?.removeAllRanges();
+  };
   /** Adds a pause after the selected words (if there is none yet) and opens its editor. */
   const addPause = () => {
     if (!selection.range) return;
@@ -224,6 +233,11 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
           {selection.range.last + 1 < words.length && (
             <button onClick={addPause} title="Insert silence after the selected words">
               <PauseAddIcon /> Add pause
+            </button>
+          )}
+          {kept > 0 && (
+            <button onClick={rerecord} title="Hear the lead-in to these words and rehearse the punch-in">
+              <RerecordLabel />
             </button>
           )}
         </div>
@@ -596,7 +610,8 @@ function toolbarPosition(root: HTMLElement, first: number): { top: number; left:
   const rect = root.querySelector(`.w[data-i="${first}"]`)?.getBoundingClientRect();
   if (!rect) return undefined;
   const box = root.getBoundingClientRect();
-  const left = Math.min(Math.max(rect.left + rect.width / 2 - box.left, 80), box.width - 80);
+  const half = Math.min(170, box.width / 2); // about half the toolbar's width
+  const left = Math.min(Math.max(rect.left + rect.width / 2 - box.left, half), box.width - half);
   return { top: rect.top - box.top, left };
 }
 

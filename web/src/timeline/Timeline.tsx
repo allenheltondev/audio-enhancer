@@ -56,6 +56,8 @@ interface Props {
   setInsert(before: number, duration: number | undefined): boolean;
   /** Moves the playhead and brings the transcript to it. */
   seek(time: number): void;
+  /** Rehearse a punch-in over a selected range (seconds). */
+  onRerecord?(start: number, end: number): void;
 }
 
 type Selected = { kind: "range"; start: number; end: number } | { kind: "cut"; start: number; end: number } | { kind: "insert"; before: number };
@@ -388,6 +390,7 @@ export function Timeline(props: Props) {
             <>
               <span className="tl-info">Selected {seconds(rangeSel.end - rangeSel.start)} <span className="tl-muted">{preciseTime(rangeSel.start)}–{preciseTime(rangeSel.end)}</span></span>
               <Button variant="ghost" size="sm" onClick={cutSelection} disabled={!editable} title="Delete or Backspace"><ScissorsIcon /> Cut</Button>
+              {props.onRerecord && <Button variant="ghost" size="sm" onClick={() => { const r = clampRange(rangeSel.start, rangeSel.end); if (r) props.onRerecord!(r.start, r.end); }} title="Rehearse a punch-in for this range">Re-record</Button>}
               <Button variant="ghost" size="sm" onClick={() => setSelected(undefined)}>Clear</Button>
             </>
           ) : selectedCut ? (

@@ -306,6 +306,24 @@ address is this app's own with `booked` for `audio` (`audio.<domain>` to `booked
 `VITE_BOOKED_URL` at build time to point elsewhere. Booked opens the recorder on a post with
 `#/record/<contentId>` and a recording with `#/tracks/<trackId>`.
 
+## Audio inspection
+
+`web/src/inspection/` holds the detectors that scan decoded audio for defects. Nothing in the web app calls
+them yet.
+
+`detectClipping(channels, sampleRate)` (`clipping.ts`) reports clipping by channel, one finding per channel per
+event, with its source-time interval, peak and length. The thresholds:
+
+- Clipping near-rail level: `|sample| >= 0.99` of full scale (about -0.09 dBFS), on either rail.
+- Clipping minimum sustained duration: 3 consecutive samples on the same rail (62.5 µs at 48 kHz). One or two
+  are an isolated peak and are not reported.
+- Clipping merge window: sustained runs on a channel at most 20 ms apart are one event.
+- Severity, by the time spent clipped: under 1 ms `low`, under 10 ms `medium`, longer `high`.
+
+It judges by level alone, so a clean signal that really reaches full scale (a low tone normalized to 0 dBFS)
+is flagged too, and audio that was clipped and then turned down is not found. `ClippingScanner` takes the
+same audio in consecutive chunks and finds the same events.
+
 ## Run the web app
 
 `web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript

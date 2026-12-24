@@ -380,6 +380,20 @@ then `npm run dev`. `npm run build` writes a static site to `web/dist`. The stac
 `http://localhost:5173` as well as the deployed web origin. `cd web; npm run verify` typechecks, runs the
 unit tests and builds.
 
+### Inspection: pace and repeated phrases
+
+`detectPaceAndRepeats` (`web/src/inspection/pace.ts`) reads timed words and reports possible retakes. It is not
+yet shown in the app.
+
+- **Repeated phrase:** 3 or more words said again, starting at most 30 s after the first time ends. Case,
+  punctuation, hesitations and deleted words are ignored, and so is saying one or two words over and over.
+- **Pace:** words per minute over 20-word windows, against the median of the recording's own 10-word blocks:
+  above 1.5x is fast, below 0.65x is slow, for at least 10 words. Pauses of 0.5 s or more, and the gaps left
+  by deleted words, count as a typical gap between words, so they do not read as slow speech.
+
+A check that could not run, or that skipped words without timestamps, is listed in `unavailable` (pace needs
+40 timed words, repeats 6), and the status is then `partial` or `unavailable`.
+
 ## Tests
 
 ```powershell

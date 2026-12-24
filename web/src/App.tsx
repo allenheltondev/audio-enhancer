@@ -3,6 +3,7 @@ import { AppNav, Badge, Container } from "@readysetcloud/ui";
 import { RecordPage } from "./components/RecordPage";
 import { TrackList, forgetTracks } from "./components/TrackList";
 import { TrackPage } from "./components/TrackPage";
+import { CapturePanel } from "./punchroll/CapturePanel";
 import { appServices, bookedBaseUrl } from "./booked";
 import { parseRoute, useHash } from "./router";
 import type { Services } from "./services";
@@ -38,6 +39,8 @@ export function App({ services: { api, auth, mock } }: { services: Services }) {
         <TrackPage key={route.trackId} api={api} trackId={route.trackId} />
       ) : route.name === "record" ? (
         <RecordPage key={route.contentId ?? ""} api={api} contentId={route.contentId} />
+      ) : route.name === "punchroll" ? (
+        <Container className="page"><h1 className="page-title">Punch and roll take</h1><CapturePanel /></Container>
       ) : (
         <TrackList api={api} />
       )}

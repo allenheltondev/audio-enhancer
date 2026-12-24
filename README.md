@@ -340,6 +340,10 @@ record button, the time, a level meter and the microphone as a chip; after a tak
 (the browser's echo cancellation, noise suppression and automatic gain are off) and the take is a 16-bit
 mono WAV, saved to IndexedDB every few seconds so a closed tab does not lose it; the recordings page
 offers an unfinished take for upload.
+`#/punchroll` (not linked from the app yet) captures a take for punch and roll: the microphone is asked for
+only when you press Record, and released when the take ends, fails or you leave the page. It records in the
+first format the browser supports (WebM Opus, WebM, Ogg Opus, MP4, else the browser's default). The take stays
+in memory: it is not saved or uploaded. The controller is `web/src/punchroll/micCapture.ts`.
 Export renders the edits to an MP3 or WAV with captions. The file is leveled to a standard loudness
 (-16 LUFS for stereo, -19 for mono, which plays equally loud): one fixed gain from a measuring pass,
 with a peak limiter at -1.5 dBFS behind it and no compression. Added pauses are filled with the

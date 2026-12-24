@@ -164,6 +164,16 @@
     .wave { height: 3rem; }
     .script { font-size: 1.25rem; }
   }
+  /* One punch-and-roll take. The level meter is the console's, in the page's colors. */
+  .punch-capture {
+    --c-line: var(--border); --c-ok: var(--success-600); --c-warn: var(--warning-700); --c-rec: var(--error-600);
+    display: grid; gap: 0.625rem;
+  }
+  .punch-capture-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; font-variant-numeric: tabular-nums; }
+  .punch-capture-status { font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: rgb(var(--muted-foreground)); }
+  .punch-capture-live { color: rgb(var(--error-600)); }
+  .punch-capture-live::before { content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.375rem; border-radius: 50%; background: currentColor; }
+
   .track-name { display: flex; flex-direction: column; min-width: 0; }
   .track-sub, .track-length { color: rgb(var(--muted-foreground)); font-size: 0.8125rem; white-space: nowrap; }
   .track-length { font-variant-numeric: tabular-nums; text-align: right; }

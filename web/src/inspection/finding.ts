@@ -11,6 +11,20 @@ export const FINDING_CATEGORIES = [
 export type FindingCategory = (typeof FINDING_CATEGORIES)[number];
 export type FindingSeverity = "low" | "medium" | "high";
 
+/** A measured value backing a finding: numbers carry their unit in the key (peakDbfs, durationMs). */
+export type EvidenceValue = number | string | boolean;
+
+/** The revision context a scan runs against; stamped onto every finding it produces. */
+export interface ScanContext {
+  sourceRevision?: string;
+  editRevision?: string;
+}
+
+/** A stable id for a finding, so rescans and dismissals can refer to the same interval. */
+export function findingId(category: FindingCategory, channel: number | undefined, startSample: number, endSample: number): string {
+  return `${category}:${channel ?? "all"}:${startSample}-${endSample}`;
+}
+
 const SEVERITIES: readonly string[] = ["low", "medium", "high"];
 
 export interface Finding {
@@ -23,7 +37,7 @@ export interface Finding {
   timebase: { sampleRate: number; startSample: number; endSample: number };
   /** Zero-based channel index. */
   channel?: number;
-  evidence: Record<string, number | string | boolean>;
+  evidence: Record<string, EvidenceValue>;
   sourceRevision?: string;
   editRevision?: string;
 }

@@ -380,6 +380,24 @@ then `npm run dev`. `npm run build` writes a static site to `web/dist`. The stac
 `http://localhost:5173` as well as the deployed web origin. `cd web; npm run verify` typechecks, runs the
 unit tests and builds.
 
+## Audio inspection
+
+`detectClipping(channels, sampleRate)` in `web/src/inspection/clipping.ts` scans decoded audio (one
+`Float32Array` per channel) for sustained clipping and returns one finding per channel per event, with
+its interval, channel, peak and duration. The app does not call it yet.
+
+| Clipping threshold | Value |
+| --- | --- |
+| Near-rail level | absolute sample value of 0.99 (about -0.09 dBFS) or more, on either rail |
+| Shortest run counted | 3 consecutive samples on one rail, so 1 or 2 sample peaks are ignored |
+| Minimum sustained duration | 0.5 ms of counted runs (never under 3 samples) within a sliding 2 ms window |
+| Merging | affected windows up to 20 ms apart are one event |
+| Severity, by near-rail time in the event | low under 5 ms, medium from 5 ms, high from 50 ms |
+
+A clean sine of 100 Hz or higher at full scale is not flagged at 48 kHz; lower tones at or above 0.99 can
+be. Flat tops shorter than 3 samples (very high frequencies) are missed, as is audio that was clipped
+and then turned down below 0.99.
+
 ## Tests
 
 ```powershell

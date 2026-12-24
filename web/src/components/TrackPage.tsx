@@ -4,6 +4,9 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
+import { selectionFromWords, textBetween } from "../punchroll/rehearsal";
+import { RehearsalPanel } from "../punchroll/RehearsalPanel";
+import { useRehearsal } from "../punchroll/useRehearsal";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
@@ -28,6 +31,17 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const edits = useEdits(api, trackId, words, track?.cuts, track?.inserts);
   const player = usePlayer({ original: track?.rawUrl, enhanced: track?.enhancedUrl },
     { onExpired: () => void reload(), cuts: edits.cuts, inserts: edits.inserts });
+  const rehearsal = useRehearsal({ url: player.source === "enhanced" ? track?.enhancedUrl : track?.rawUrl,
+    cuts: edits.cuts, inserts: edits.inserts, playing: player.playing, pausePlayer: player.pause, onAudioError: () => void reload() });
+  // A transcript can time its last word a little past where the audio element says the file ends.
+  const rehearsalDuration = Math.max(player.duration, words?.[words.length - 1]?.end ?? 0);
+  const rerecordWords = (first: number, last: number) => {
+    const result = selectionFromWords(words, first, last);
+    if (result.ok) rehearsal.rehearse(result.selection, rehearsalDuration);
+    else setNotice(result.message);
+  };
+  const rerecordRange = (start: number, end: number) =>
+    rehearsal.rehearse({ start, end, text: textBetween(words, start, end) }, rehearsalDuration);
   const activeIndex = useMemo(() => (words ? findWordIndex(words, player.time) : -1), [words, player.time]);
   const fillers = useMemo(() => (words ? findFillers(words) : []), [words]);
   const remainingFillers = fillers.filter((i) => !edits.deleted.has(i));
@@ -63,12 +77,13 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const [reveal, setReveal] = useState(0);
   const timelineSeek = useCallback((time: number) => { player.seek(time); setReveal((n) => n + 1); }, [player.seek]);
   const showTimeline = timelineOpen && !!track?.rawUrl;
-  // The page's bottom padding and the floating "Follow playback" button make room for the open timeline.
+  const rehearsing = !!rehearsal.selection;
+  // The page's bottom padding and the floating "Follow playback" button make room for what is docked above the player.
   useEffect(() => {
     const root = document.documentElement.style;
-    root.setProperty("--dock-extra", showTimeline ? "var(--timeline-h)" : "0px");
+    root.setProperty("--dock-extra", `calc(${showTimeline ? "var(--timeline-h)" : "0px"} + ${rehearsing ? "var(--rehearsal-h)" : "0px"})`);
     return () => { root.removeProperty("--dock-extra"); };
-  }, [showTimeline]);
+  }, [showTimeline, rehearsing]);
   /** The details the user opened or closed; until they choose, whichever step needs them is open. */
   const [panel, setPanel] = useState<Panel | null>();
   const openPanel = panel === undefined ? (track ? needsAttention(track) : undefined) : panel;
@@ -181,7 +196,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                           open={(p) => { setPanel(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
-                        onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
+                        onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection} onRerecord={rerecordWords}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
                         onEdit={(action, first, last) => {
@@ -222,7 +237,12 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
         </Container>
       </main>
       <audio ref={player.audioRef} preload="auto" />
+      <audio ref={rehearsal.audioRef} preload="auto" />
       <div className={`bottom-dock${showTimeline ? " bottom-dock-timeline" : ""}${showSuggestions ? " bottom-dock-wide" : ""}`}>
+        {rehearsal.selection && (
+          <RehearsalPanel selection={rehearsal.selection} snapshot={rehearsal.snapshot}
+            retry={rehearsal.retry} cancel={rehearsal.cancel} close={rehearsal.close} />
+        )}
         {showTimeline && track && (
           <Timeline trackId={track.trackId} source={player.source}
             url={player.source === "enhanced" ? track.enhancedUrl : track.rawUrl}
@@ -231,7 +251,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
             state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
             change={(fn) => { setNotice(undefined); return edits.change(fn); }}
             setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
-            seek={timelineSeek} />
+            rerecord={rerecordRange} seek={timelineSeek} />
         )}
         <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
           enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}

@@ -6,7 +6,7 @@
 @tailwind utilities;
 
 @layer components {
-  :root { --player-h: 4.5rem; --timeline-h: 11rem; }
+  :root { --player-h: 4.5rem; --timeline-h: 11rem; --rehearsal-h: 6rem; }
 
   /* ---------- Page ---------- */
   .page { max-width: 48rem; padding-block: 2rem 4rem; }
@@ -479,6 +479,25 @@
     .time.muted { display: none; }
   }
 
+  /* ---------- Re-record rehearsal (above the timeline) ---------- */
+  .rehearsal { min-height: var(--rehearsal-h); background: rgb(var(--surface)); border-top: 1px solid rgb(var(--border)); box-shadow: var(--shadow-soft); }
+  .rehearsal-inner { max-width: var(--player-w, 56rem); margin: 0 auto; padding: 0.625rem clamp(0.75rem, 4vw, 2rem); display: flex; align-items: center; gap: 0.875rem; }
+  .rehearsal-count {
+    display: grid; place-items: center; flex: none; width: 3.5rem; height: 3.5rem; border-radius: var(--radius-full);
+    background: rgb(var(--muted)); color: rgb(var(--muted-foreground)); font: 700 1.25rem var(--font-mono);
+  }
+  .rehearsal-count-playing-lead-in { background: rgb(var(--primary-100)); color: rgb(var(--primary-900)); font-size: 1.75rem; }
+  .rehearsal-count-ready { background: rgb(var(--success-50)); color: rgb(var(--success-800)); }
+  .rehearsal-body { flex: 1; min-width: 0; font-size: 0.8125rem; }
+  .rehearsal-body p { margin: 0; }
+  .rehearsal-title { font-weight: 700; }
+  .rehearsal-time { color: rgb(var(--muted-foreground)); font: 500 0.75rem var(--font-mono); }
+  .rehearsal-target { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 1rem; line-height: 1.4; }
+  .rehearsal-status { color: rgb(var(--muted-foreground)); }
+  .rehearsal-error { color: rgb(var(--error-600)); }
+  .rehearsal-actions { display: flex; flex: none; gap: 0.25rem; }
+  @media (max-width: 560px) { .rehearsal-actions { flex-direction: column; } }
+
   /* ---------- Timeline (above the player) ---------- */
   .tl-dock {
     display: flex; flex-direction: column; height: var(--timeline-h);
@@ -506,6 +525,7 @@
   }
   .tl-field input[aria-invalid="true"] { border-color: rgb(var(--error-500)); }
   @media (max-width: 720px) { .tl-hint { display: none; } }
+  @media (max-width: 560px) { .tl-info .tl-muted { display: none; } }
 
   .tl-scroller { flex: 1; position: relative; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
   .tl-content { position: relative; }

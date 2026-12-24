@@ -334,6 +334,13 @@ and saves, plays and exports the same way. The waveform is computed in the brows
 read directly; FLAC and MP3 are decoded a couple of MB at a time, so an hour stays at a few hundred MB at
 most; other formats are decoded whole only up to 16 MB). If it cannot be drawn, the timeline still shows
 the words and edits.
+To rehearse a punch-in, select words in the transcript (or drag across the waveform, which needs no
+transcript) and click *Re-record*. A bar above the player shows the passage, plays up to five seconds of
+the edited audio leading into it (cuts skipped, added pauses counted) and counts down to it. It can be
+cancelled and retried; if the lead-in is interrupted (the recording is played, or its audio fails to
+load) it says so and offers *Retry*. A passage at the very start has no lead-in. Changing the edits closes
+it. This is a rehearsal only: nothing is recorded or saved.
+
 Recordings can be made in the app (`#/record`, or `#/record/<contentId>` to narrate a post, which shows
 its text to read). The recorder is a console docked to the bottom of the window: a live waveform, one
 record button, the time, a level meter and the microphone as a chip; after a take it plays it back and uploads it. The microphone is opened raw

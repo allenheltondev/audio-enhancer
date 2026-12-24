@@ -4,6 +4,8 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
+import { RehearsalBar } from "../punchroll/RehearsalBar";
+import { useRehearsal } from "../punchroll/useRehearsal";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
@@ -58,17 +60,24 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
     : !!track?.export && track.export.cutsDigest !== currentDigest;
   const showSuggestions = !!words?.length;
   const [notice, setNotice] = useState<string>();
+  const duration = player.duration || (words?.length ? words[words.length - 1]!.end : 0);
+  const rehearsal = useRehearsal({
+    words, player, duration, cuts: edits.cuts, inserts: edits.inserts, editsKey: currentDigest,
+    url: player.source === "enhanced" ? track?.enhancedUrl : track?.rawUrl,
+    onExpired: () => void reload(),
+  });
   const [timelineOpen, toggleTimeline] = useTimelineOpen();
   /** Bumped when the timeline moves the playhead, so the transcript scrolls to the active word. */
   const [reveal, setReveal] = useState(0);
   const timelineSeek = useCallback((time: number) => { player.seek(time); setReveal((n) => n + 1); }, [player.seek]);
   const showTimeline = timelineOpen && !!track?.rawUrl;
-  // The page's bottom padding and the floating "Follow playback" button make room for the open timeline.
+  const rehearsing = !!rehearsal.open;
+  // The page's bottom padding and the floating "Follow playback" button make room for what is docked above the player.
   useEffect(() => {
     const root = document.documentElement.style;
-    root.setProperty("--dock-extra", showTimeline ? "var(--timeline-h)" : "0px");
+    root.setProperty("--dock-extra", `calc(${showTimeline ? "var(--timeline-h)" : "0px"} + ${rehearsing ? "var(--rehearsal-h)" : "0px"})`);
     return () => { root.removeProperty("--dock-extra"); };
-  }, [showTimeline]);
+  }, [showTimeline, rehearsing]);
   /** The details the user opened or closed; until they choose, whichever step needs them is open. */
   const [panel, setPanel] = useState<Panel | null>();
   const openPanel = panel === undefined ? (track ? needsAttention(track) : undefined) : panel;
@@ -180,8 +189,9 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                           outdated={outdated} publish={() => void run("publish") /* the panel is at the top of the page: leave the view alone */}
                           open={(p) => { setPanel(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
-                        partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
+                        partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={rehearsal.focus ?? focus} solo={!!track.post}
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
+                        onRerecord={track.rawUrl ? rehearsal.rerecordWords : undefined}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
                         onEdit={(action, first, last) => {
@@ -226,13 +236,14 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
         {showTimeline && track && (
           <Timeline trackId={track.trackId} source={player.source}
             url={player.source === "enhanced" ? track.enhancedUrl : track.rawUrl}
-            time={player.time} duration={player.duration || (words?.length ? words[words.length - 1]!.end : 0)} playing={player.playing}
+            time={player.time} duration={duration} playing={player.playing}
             words={words} activeIndex={activeIndex} editable={edits.ready}
             state={edits.state} deleted={edits.deleted} partly={edits.partly} infos={edits.infos}
             change={(fn) => { setNotice(undefined); return edits.change(fn); }}
             setInsert={(before, duration) => { setNotice(undefined); return edits.setInsert(before, duration); }}
-            seek={timelineSeek} />
+            seek={timelineSeek} rerecord={rehearsal.rerecordRange} />
         )}
+        {rehearsal.open && <RehearsalBar rehearsal={rehearsal.open} retry={rehearsal.retry} cancel={rehearsal.cancel} close={rehearsal.close} />}
         <PlayerBar player={player} cuts={edits.cuts} inserts={edits.inserts} available={{ original: !!track?.rawUrl, enhanced: !!track?.enhancedUrl }}
           enhancedHint={track?.status === "ENHANCING" ? "Enhancement is still running" : "Enhance this recording to compare"}
           timeline={track?.rawUrl ? { open: timelineOpen, toggle: toggleTimeline } : undefined} />

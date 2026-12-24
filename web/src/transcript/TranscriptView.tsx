@@ -42,6 +42,8 @@ interface Props {
   onInsert(before: number, duration: number | undefined): void;
   /** Put back what Transcribe heard for a corrected word. */
   onRevert(index: number): Promise<void>;
+  /** Rehearse recording words first..last (inclusive) again. Offered when given. */
+  onRerecord?(first: number, last: number): void;
   /** Words a cut covers only part of (a timeline cut that splits them). */
   partly?: ReadonlySet<number>;
   /** Changes when the playhead was moved elsewhere (the timeline): the view scrolls to the active word. */
@@ -64,7 +66,7 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, onRerecord, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
   const deleted = state.deleted;
   const paragraphs = useMemo(() => groupParagraphs(words, { bySpeaker: !solo }), [words, solo]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
@@ -146,6 +148,12 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
     onEdit(action, selection.range.first, selection.range.last);
     getSelection()?.removeAllRanges();
   };
+  const rerecord = () => {
+    if (!selection.range) return;
+    settle();
+    onRerecord?.(selection.range.first, selection.range.last);
+    getSelection()?.removeAllRanges();
+  };
   /** Adds a pause after the selected words (if there is none yet) and opens its editor. */
   const addPause = () => {
     if (!selection.range) return;
@@ -224,6 +232,11 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
           {selection.range.last + 1 < words.length && (
             <button onClick={addPause} title="Insert silence after the selected words">
               <PauseAddIcon /> Add pause
+            </button>
+          )}
+          {onRerecord && kept > 0 && (
+            <button onClick={rerecord} title="Hear the lead-in and count down to these words">
+              <RecordIcon /> Re-record
             </button>
           )}
         </div>
@@ -401,6 +414,15 @@ function MarkerEditor({ marker, root, words, state, pauses, onPause, onInsert, c
       )}
       {!valid && <span className="pause-editor-error" role="alert">{min} to {max} seconds</span>}
     </form>
+  );
+}
+
+/** A record dot, for "Re-record". */
+function RecordIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3" fill="currentColor" />
+    </svg>
   );
 }
 

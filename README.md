@@ -384,6 +384,48 @@ then `npm run dev`. `npm run build` writes a static site to `web/dist`. The stac
 `http://localhost:5173` as well as the deployed web origin. `cd web; npm run verify` typechecks, runs the
 unit tests and builds.
 
+## Audio inspection
+
+`web/src/inspection/` holds two parts of audio inspection that need no AWS, browser or audio: scoring a detector,
+and the review journey. The app does not use them yet.
+
+**Scoring.** `scoreDetections` (`scoring.ts`) compares what a detector found with what a person labeled. The rule is
+fixed, so scores from different runs can be compared:
+
+- An event can match a label of the same category, in the same recording when both name one (`trackId`).
+- A label with a length matches an event whose overlap with it (intersection over union) is at least 0.5.
+- A label without a length is a point in time, such as a click. It matches an event that starts within 0.25 s of it.
+- Matching is one to one, the best pair first, with ties broken by id. Of several detections of one label the best
+  counts and the others are false positives.
+
+The report is plain JSON. For each category (`classes`) and `overall` it has the counts (`tp`, `fp`, `fn`),
+`precision`, `recall`, `f1` and `timingErrorSeconds` (how far off the starts of the matched events are, early or late
+alike: mean, median and max). A score with nothing to measure is `null`, not 0. `cleanTracks` counts the false
+positives on the recordings listed in `cleanTrackIds`, the ones known to have nothing to find. Node 24 runs the
+TypeScript as it is, so a script in `web/` can print a report with:
+
+```js
+import { scoreDetections } from "./src/inspection/scoring.ts";
+
+const predicted = [
+  { id: "p1", category: "long-gap", interval: { startSeconds: 11.3, endSeconds: 13 }, trackId: "episode-12" },
+  { id: "p2", category: "click", interval: { startSeconds: 4.1, endSeconds: 4.1 }, trackId: "clean-take" },
+];
+const labeled = [{ id: "l1", category: "long-gap", interval: { startSeconds: 11.281, endSeconds: 13.081 }, trackId: "episode-12" }];
+console.log(JSON.stringify(scoreDetections(predicted, labeled, { cleanTrackIds: ["clean-take"] }), null, 2));
+```
+
+**The review journey.** `ReviewJourney` (`reviewJourney.ts`) is the way from a scan through review, correction and undo
+to a rescan in mock mode, as a state machine that keeps everything in memory. A correction is previewed before it is
+applied: a gap is shortened to 0.3 s and a repeated passage is cut out. Anything else is refused with the advice to
+re-record it. Each applied correction is one undo step, and what was dismissed or corrected stays so after a rescan.
+
+```powershell
+cd web; npm ci
+npx vitest run src/inspection  # the scoring rule, and the whole journey on the mock's sample recording
+npm run verify                 # what CI runs: types, all unit tests and the build
+```
+
 ## Tests
 
 ```powershell

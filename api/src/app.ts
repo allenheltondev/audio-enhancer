@@ -7,6 +7,7 @@ import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
+import type { TakeService } from "./takes.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat, Insert };
@@ -201,6 +202,8 @@ export interface Deps {
   };
   /** The Booked API, or undefined when the stack has no BookedApiUrl (linking blog posts is off). */
   booked?: Booked;
+  /** The take service, or undefined when takes are not wired (their routes answer 501). */
+  takes?: TakeService;
   newId(): string;
   now(): string;
 }
@@ -784,10 +787,57 @@ async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentI
   return { contentId: post.contentId, title: post.title, url: post.url, slug: post.slug };
 }
 
+const TAKE_ROUTES = new Set([
+  "POST /tracks/{trackId}/takes", "POST /tracks/{trackId}/takes/{takeId}/finalize", "GET /tracks/{trackId}/takes",
+  "GET /tracks/{trackId}/takes/{takeId}/playback", "DELETE /tracks/{trackId}/takes/{takeId}",
+]);
+
+async function handleTakes(takes: TakeService | undefined, userId: string, trackId: string, event: HttpEvent): Promise<HttpResult> {
+  if (!takes) return error(501, "Takes are not available.");
+  const takeId = event.pathParameters?.takeId ?? "";
+  const optionalRevision = (body: Record<string, unknown> | undefined): number | undefined | null => {
+    const value = body?.expectedRevision;
+    if (value === undefined) return undefined;
+    return typeof value === "number" && Number.isInteger(value) ? value : null;
+  };
+  const reply = (result: { ok: true } | { ok: false; status: number; message: string }, body: (r: any) => unknown, status = 200) =>
+    result.ok ? json(status, body(result)) : error(result.status, result.message);
+
+  switch (event.routeKey) {
+    case "POST /tracks/{trackId}/takes": {
+      const body = parseBody(event);
+      if (!body) return error(400, "A JSON body is required.");
+      const { contentType, sizeBytes } = body;
+      if (typeof contentType !== "string") return error(400, "contentType is required.");
+      if (typeof sizeBytes !== "number") return error(400, "sizeBytes is required.");
+      const expectedRevision = optionalRevision(body);
+      if (expectedRevision === null) return error(400, "expectedRevision must be an integer.");
+      const result = await takes.beginUpload({ userId, trackId, contentType, sizeBytes, expectedRevision });
+      return reply(result, (r) => ({ take: r.take, upload: r.upload }), 201);
+    }
+    case "POST /tracks/{trackId}/takes/{takeId}/finalize": {
+      const hasBody = (event.body ?? "").trim().length > 0;
+      const body = hasBody ? parseBody(event) : undefined;
+      if (hasBody && !body) return error(400, "The body must be a JSON object.");
+      const expectedRevision = optionalRevision(body);
+      if (expectedRevision === null) return error(400, "expectedRevision must be an integer.");
+      return reply(await takes.finalize({ userId, trackId, takeId, expectedRevision }), (r) => ({ take: r.take }));
+    }
+    case "GET /tracks/{trackId}/takes":
+      return reply(await takes.list({ userId, trackId }), (r) => ({ takes: r.takes }));
+    case "GET /tracks/{trackId}/takes/{takeId}/playback":
+      return reply(await takes.playback({ userId, trackId, takeId }), (r) => ({ take: r.take, url: r.url }));
+    default:
+      return reply(await takes.discard({ userId, trackId, takeId }), (r) => ({ take: r.take }));
+  }
+}
+
 export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> {
   const userId = event.requestContext.authorizer?.jwt?.claims?.sub;
   if (typeof userId !== "string" || userId.length === 0) return error(401, "Authentication is required.");
   const trackId = event.pathParameters?.trackId ?? "";
+
+  if (TAKE_ROUTES.has(event.routeKey)) return handleTakes(deps.takes, userId, trackId, event);
 
   switch (event.routeKey) {
     case "POST /tracks": {

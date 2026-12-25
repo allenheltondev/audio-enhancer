@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Container, EmptyState, ErrorState, Skeleton, Spinner } from "@readysetcloud/ui";
 import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
+import type { EditorCheck } from "../inspection/checks";
+import { InspectionPanel, inspectionChip } from "../inspection/InspectionPanel";
+import { useInspection, type Inspection } from "../inspection/useInspection";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
@@ -20,10 +23,10 @@ import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { nextStep, type NextStep, type NextTarget } from "./nextStep";
 import { PostLink } from "./PostLink";
-import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
+import { BackIcon, CheckIcon, DownloadIcon, InspectIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
-export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
+export function TrackPage({ api, trackId, checks }: { api: ApiClient; trackId: string; checks: readonly EditorCheck[] }) {
   const { track, loadError, reload, run, pending, actionError, revertCorrections, setPost } = useTrack(api, trackId);
   const revertCorrection = useCallback((index: number) => revertCorrections([index]), [revertCorrections]);
   const transcript = useTranscript(api, track, reload);
@@ -67,6 +70,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const outdated = track?.publishEnabled
     ? !!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest
     : !!track?.export && track.export.cutsDigest !== currentDigest;
+  const inspection = useInspection({ api, track, checks, source: player.source, duration: player.duration || (words?.at(-1)?.end ?? 0),
+    words, cuts: edits.cuts, inserts: edits.inserts });
   const showSuggestions = !!words?.length;
   const [notice, setNotice] = useState<string>();
   const [timelineOpen, toggleTimeline] = useTimelineOpen();
@@ -139,7 +144,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 )}
               </div>
 
-              <StatusStrip track={track} open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
+              <StatusStrip track={track} inspection={checks.length > 0 && track.rawUrl ? inspection : undefined}
+                open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
               {track.rawUrl && (
                 <NextStepLine step={nextStep({ track, openSuggestions: suggestions.loaded ? openSuggestions.length : 0, outdated })}
                   busy={!!pending.publish || edits.saveState === "saving"}
@@ -167,6 +173,9 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 <div className="status-panel">
                   <PostLink api={api} track={track} setPost={setPost} proofread={() => void run("proofread")} proofreadPending={!!pending.proofread} />
                 </div>
+              )}
+              {openPanel === "inspection" && (
+                <div className="status-panel"><InspectionPanel inspection={inspection} source={player.source} /></div>
               )}
               {openPanel === "export" && track.rawUrl && (
                 <div className="status-panel">
@@ -256,7 +265,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   );
 }
 
-type Panel = "sound" | "transcript" | "post" | "export";
+type Panel = "sound" | "transcript" | "post" | "inspection" | "export";
 
 const TIMELINE_KEY = "audio-enhancer.timeline";
 
@@ -318,7 +327,7 @@ function NextStepLine({ step, busy, go }: { step: NextStep; busy: boolean; go(ta
 type Tone = "working" | "done" | "error" | "idle";
 
 /** The automatic steps as one row of chips; a chip opens that step's details and actions below the row. */
-function StatusStrip({ track, open, toggle }: { track: Track; open: Panel | null | undefined; toggle(panel: Panel): void }) {
+function StatusStrip({ track, inspection, open, toggle }: { track: Track; inspection?: Inspection; open: Panel | null | undefined; toggle(panel: Panel): void }) {
   const sound: [Tone, string] = track.status === "ENHANCING" ? ["working", "Enhancing"]
     : track.status === "ENHANCED" ? ["done", "Enhanced"]
     : track.status === "FAILED" ? ["error", "Enhancement failed"]
@@ -336,6 +345,7 @@ function StatusStrip({ track, open, toggle }: { track: Track; open: Panel | null
     { panel: "transcript", tone: text[0], label: text[1], icon: <TextIcon size={16} /> },
     ...(track.bookedEnabled || track.post
       ? [{ panel: "post" as const, tone: track.post ? "done" as const : "idle" as const, label: track.post?.title ?? "Link a blog post", icon: <LinkIcon size={16} /> }] : []),
+    ...(inspection ? [{ panel: "inspection" as const, ...inspectionChip(inspection), icon: <InspectIcon size={16} /> }] : []),
     ...(track.rawUrl
       ? [{ panel: "export" as const, tone: exported === "RUNNING" || track.publication?.status === "PENDING" ? "working" as const
             : exported === "FAILED" || track.publication?.status === "FAILED" ? "error" as const : track.publication?.status === "DONE" ? "done" as const : "idle" as const,

@@ -9,7 +9,7 @@ import type { Services } from "./services";
 
 const services = appServices(bookedBaseUrl(location.hostname, import.meta.env.VITE_BOOKED_URL));
 
-export function App({ services: { api, auth, mock } }: { services: Services }) {
+export function App({ services: { api, auth, mock, checks } }: { services: Services }) {
   const { signedIn, user, signOut } = auth.useAuth();
   const route = parseRoute(useHash());
   const name = [user.given_name, user.family_name].filter(Boolean).join(" ") || undefined;
@@ -35,7 +35,7 @@ export function App({ services: { api, auth, mock } }: { services: Services }) {
             onDone={() => { if (route.name === "auth") location.replace("#/"); }} />
         </Container>
       ) : route.name === "track" ? (
-        <TrackPage key={route.trackId} api={api} trackId={route.trackId} />
+        <TrackPage key={route.trackId} api={api} trackId={route.trackId} checks={checks} />
       ) : route.name === "record" ? (
         <RecordPage key={route.contentId ?? ""} api={api} contentId={route.contentId} />
       ) : (

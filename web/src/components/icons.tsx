@@ -56,6 +56,9 @@ export const LinkIcon = ({ size = 16 }: Props) => (
 export const CloseIcon = ({ size = 18 }: Props) => (
   <svg {...svg(size)}><path d="M6 6l12 12M18 6 6 18" /></svg>
 );
+export const InspectIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 10v2M11 8v6M14 10v2" /></svg>
+);
 export const ZoomInIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6M11 8v6" /></svg>
 );

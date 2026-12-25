@@ -334,6 +334,16 @@ and saves, plays and exports the same way. The waveform is computed in the brows
 read directly; FLAC and MP3 are decoded a couple of MB at a time, so an hour stays at a few hundred MB at
 most; other formats are decoded whole only up to 16 MB). If it cannot be drawn, the timeline still shows
 the words and edits.
+A recording can be inspected for problems, once the app has checks to do it with: what a scan looks for is
+listed in `web/src/inspection/checks.ts`, which is still empty, so the deployed app does not offer it yet.
+Mock mode does, with two stand-ins (long pauses and filler words). Open *Not inspected* at the top of the
+recording and press *Scan*: it goes through the audio selected in the player, with the edits as they are,
+shows how far it is, can be canceled, and sums up what it found by kind. If a check fails, the findings of
+the others stay and *Retry* runs only the failed one. A result counts only for the audio, words and edits it
+was made with: an edit, or new words from proofreading, stops a running scan and puts a finished one out of
+date until the next, and selecting the other audio sets it aside until you switch back. Checks run in the
+browser and get the recording as 10-second chunks to read one at a time (360 for an hour); at most 1,000
+findings of each are kept.
 Recordings can be made in the app (`#/record`, or `#/record/<contentId>` to narrate a post, which shows
 its text to read). The recorder is a console docked to the bottom of the window: a live waveform, one
 record button, the time, a level meter and the microphone as a chip; after a take it plays it back and uploads it. The microphone is opened raw
@@ -360,7 +370,7 @@ post "How to make a home recording sound like a studio" and proofreading again a
 is not, the trick is not expensive gear") and an ad-lib that are not in that post; the recording
 "Home studio post - narration.wav" is already linked and proofread, so its off-script words show at once
 (mock mode runs the API's `offscript.ts` in the browser). Set the sessionStorage key `mock.bookedRefuses` to see
-Booked refusing the sign-in.
+Booked refusing the sign-in, or `mock.failInspection` to see an inspection in which a check fails.
 
 Sign-in is the shared Ready, Set, Cloud one: the package's sign-in, sign-up and password reset forms
 against the shared Cognito user pool, with the session kept in `localStorage` (`rsc:auth`), so someone

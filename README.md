@@ -139,6 +139,11 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `GET /posts/{contentId}/script` | What a narrator reads from that post: `{contentId, title, script, markdown}`. `script` is the post's text without code, images and markup; `markdown` is the post with its shortcodes cleaned up, which the recorder renders. |
 | `PUT /tracks/{trackId}/post` with `{"contentId"}` | Links the blog post the recording narrates; returns the track with `post: {contentId, title, url}`. Does not proofread again by itself |
 | `DELETE /tracks/{trackId}/post` | Unlinks it; returns the track |
+| `POST /tracks/{trackId}/takes` with `{"contentType", "sizeBytes", "expectedRevision"?}` | Begins a [take](#takes-punch-and-roll): 201 with the `take` (`status` is `uploading`) and `upload.url` and `upload.fields` for a browser form POST to S3. WAV, MP3, M4A or WebM, up to 100 MB: 415 for another type, 413 when it is larger |
+| `POST /tracks/{trackId}/takes/{takeId}/finalize`, with `{"expectedRevision"?}` or no body | Called when the upload to S3 finishes: checks the file and returns the take as `ready`, with its `durationSeconds`. 409 until the file is in S3, 422 when it is not audio |
+| `GET /tracks/{trackId}/takes` | `{takes: [...]}`: the track's `uploading` and `ready` takes, oldest first |
+| `GET /tracks/{trackId}/takes/{takeId}/playback` | `{take, url}` with a link to a `ready` take's audio; 409 for one that is not ready |
+| `DELETE /tracks/{trackId}/takes/{takeId}` | Discards a take: deletes its audio and returns it as `discarded`. 409 while the track's edits use it |
 
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
 Stereo input is mixed to mono.
@@ -179,6 +184,23 @@ It renders the edits saved when it starts: compare `cutsDigest` (a fingerprint o
 with no inserts it is the cut list's alone, so older exports still compare) with the current edits to tell
 whether it is out of date. One still `RUNNING`
 after 20 minutes is reported as `FAILED`.
+
+## Takes (punch and roll)
+
+A take is a passage of a track recorded again, for the edits to play in place of the original. The rules are in
+`api/src/takes.ts`. **The deployed API does not store takes yet:** `api/src/lambda.ts` passes no `takes`, so the
+five routes answer 501.
+
+- Requests can be sent again when an answer is lost. Finalizing a `ready` take, or discarding a `discarded` one,
+  changes nothing and returns it. Beginning again begins another take, and the first is left to expire.
+- A file that is empty, larger than 100 MB or not audio makes the take `failed`. Finalizing it checks the file again,
+  so the take becomes `ready` once good audio is there.
+- `expectedRevision` is the revision of the track the client has loaded. When the track is at another one by now, a
+  take is neither begun nor made `ready`: the answer is 409.
+- A track or take that is someone else's, deleted or missing is always the same 404, whatever else is wrong with the
+  request.
+- A take that is not `ready` 24 hours after it was begun is abandoned: `cleanupAbandoned` deletes it and its audio,
+  unless the edits use it. `handleTrackDeleted` deletes all of a deleted track's takes. Nothing calls these two yet.
 
 ## Proofreading
 

@@ -7,6 +7,7 @@ import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
+import type { TakeResult, TakeService } from "./takes.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat, Insert };
@@ -201,6 +202,8 @@ export interface Deps {
   };
   /** The Booked API, or undefined when the stack has no BookedApiUrl (linking blog posts is off). */
   booked?: Booked;
+  /** The takes of a track, or undefined while the stack has nowhere to store them (their routes answer 501). */
+  takes?: TakeService;
   newId(): string;
   now(): string;
 }
@@ -784,10 +787,26 @@ async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentI
   return { contentId: post.contentId, title: post.title, url: post.url, slug: post.slug };
 }
 
+const TAKES_OFF = "Takes are not set up for this app.";
+
+/** What the take service answered: the fields of its result, or its refusal as the usual error body. */
+function takeResponse(statusCode: number, result: TakeResult<object>): HttpResult {
+  if (!result.ok) return error(result.status, result.message);
+  const { ok: _ok, ...body } = result;
+  return json(statusCode, body);
+}
+
+/** The answer to a body that is not a JSON object: 400 for the track's owner, and for anyone else the 404 they always get. */
+async function badTakeBody(takes: TakeService, userId: string, trackId: string): Promise<HttpResult> {
+  const owned = await takes.list({ userId, trackId });
+  return owned.ok ? error(400, "The body must be a JSON object.") : error(owned.status, owned.message);
+}
+
 export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> {
   const userId = event.requestContext.authorizer?.jwt?.claims?.sub;
   if (typeof userId !== "string" || userId.length === 0) return error(401, "Authentication is required.");
   const trackId = event.pathParameters?.trackId ?? "";
+  const takeId = event.pathParameters?.takeId ?? "";
 
   switch (event.routeKey) {
     case "POST /tracks": {
@@ -967,6 +986,32 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
         }
       }
       return json(200, { transcriptRevision: track.transcriptRevision ?? 0, suggestions });
+    }
+    case "POST /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const body = parseBody(event);
+      if (!body) return badTakeBody(deps.takes, userId, trackId);
+      // Not checked here: the service checks them once it knows that the track is this user's.
+      const { contentType, sizeBytes, expectedRevision } = body;
+      return takeResponse(201, await deps.takes.beginUpload({ userId, trackId, contentType, sizeBytes, expectedRevision }));
+    }
+    case "GET /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      return takeResponse(200, await deps.takes.list({ userId, trackId }));
+    }
+    case "POST /tracks/{trackId}/takes/{takeId}/finalize": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const body = event.body ? parseBody(event) : {};
+      if (!body) return badTakeBody(deps.takes, userId, trackId);
+      return takeResponse(200, await deps.takes.finalize({ userId, trackId, takeId, expectedRevision: body.expectedRevision }));
+    }
+    case "GET /tracks/{trackId}/takes/{takeId}/playback": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      return takeResponse(200, await deps.takes.playback({ userId, trackId, takeId }));
+    }
+    case "DELETE /tracks/{trackId}/takes/{takeId}": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      return takeResponse(200, await deps.takes.discard({ userId, trackId, takeId }));
     }
     case "GET /posts": {
       if (!deps.booked) return error(404, BOOKED_OFF);

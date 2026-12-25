@@ -139,6 +139,11 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `GET /posts/{contentId}/script` | What a narrator reads from that post: `{contentId, title, script, markdown}`. `script` is the post's text without code, images and markup; `markdown` is the post with its shortcodes cleaned up, which the recorder renders. |
 | `PUT /tracks/{trackId}/post` with `{"contentId"}` | Links the blog post the recording narrates; returns the track with `post: {contentId, title, url}`. Does not proofread again by itself |
 | `DELETE /tracks/{trackId}/post` | Unlinks it; returns the track |
+| `POST /tracks/{trackId}/takes` with `{"contentType", "sizeBytes", "expectedRevision"?}` | Begins a take ([below](#takes)): 201 with the `take`, `uploading`, plus `upload.url` and `upload.fields` for a browser form POST. 415 for a type other than WAV, MP3, MP4/M4A or WebM; 413 over 100 MB |
+| `POST /tracks/{trackId}/takes/{takeId}/finalize`, optionally with `{"expectedRevision"}` | Called when the upload finishes: decodes the audio and returns the take, `ready`, with its `durationSeconds`. 409 until the file has arrived; 422 when it is not audio that can be played |
+| `GET /tracks/{trackId}/takes` | The track's `uploading` and `ready` takes, oldest first |
+| `GET /tracks/{trackId}/takes/{takeId}/playback` | A `ready` take and a link to its audio: `{take, url}`. 409 before it is ready |
+| `DELETE /tracks/{trackId}/takes/{takeId}` | Discards a take: deletes its audio and returns it, `discarded`. 409 while an edit uses it |
 
 Poll `GET /tracks/{trackId}` until the status is `ENHANCED`; `enhancedUrl` is then a FLAC download.
 Stereo input is mixed to mono.
@@ -179,6 +184,22 @@ It renders the edits saved when it starts: compare `cutsDigest` (a fingerprint o
 with no inserts it is the cut list's alone, so older exports still compare) with the current edits to tell
 whether it is out of date. One still `RUNNING`
 after 20 minutes is reported as `FAILED`.
+
+### Takes
+
+A take is a short recording made to replace a passage of a track (punch and roll). `api/src/takes.ts` decides
+everything about takes; the routes only pass requests on to it. **The routes answer 501 for now:** the service gets its
+storage, its table and its decoder through `TakeDeps`, and the stack does not provide them yet (`takes` in `Deps`,
+`api/src/app.ts`).
+
+- Every step can be repeated. Finalizing a `ready` take returns it unchanged, even when the track has changed since;
+  discarding a `discarded` one returns it too. A take whose audio could not be used is `failed`, which is not the
+  end: upload better audio with the same form and finalize again.
+- `expectedRevision` is the revision of the track the request was made for. When the track has moved on, the answer
+  is 409 and nothing changes. Leave it out to skip the check.
+- A track or take that is someone else's, deleted or missing gets the same 404, whatever else is wrong with the request.
+- `cleanupAbandoned` removes takes that are still not ready an hour after they were begun, with their audio, but
+  never one that an edit uses. `handleTrackDeleted` removes all of a track's takes. Nothing calls them yet.
 
 ## Proofreading
 

@@ -7,6 +7,7 @@ import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
+import type { TakeResult, TakeService } from "./takes.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat, Insert };
@@ -201,6 +202,8 @@ export interface Deps {
   };
   /** The Booked API, or undefined when the stack has no BookedApiUrl (linking blog posts is off). */
   booked?: Booked;
+  /** Takes recorded to replace passages of a track, or undefined while nothing stores them (their routes answer 501). */
+  takes?: TakeService;
   newId(): string;
   now(): string;
 }
@@ -784,10 +787,26 @@ async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentI
   return { contentId: post.contentId, title: post.title, url: post.url, slug: post.slug };
 }
 
+const TAKES_OFF = "Recording takes is not set up for this app.";
+
+/** What the take service decided, as a response: what it returns is the body, and a refusal is an error like any other. */
+function takeResponse(statusCode: number, result: TakeResult<object>): HttpResult {
+  if (!result.ok) return error(result.status, result.message);
+  const { ok: _ok, ...body } = result;
+  return json(statusCode, body);
+}
+
+/** Answers a take request whose body is wrong. Only the track's owner is told so; to anyone else it is not found, as always. */
+async function badTakeBody(takes: TakeService, userId: string, trackId: string, message: string): Promise<HttpResult> {
+  const own = await takes.list({ userId, trackId });
+  return own.ok ? error(400, message) : error(own.status, own.message);
+}
+
 export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> {
   const userId = event.requestContext.authorizer?.jwt?.claims?.sub;
   if (typeof userId !== "string" || userId.length === 0) return error(401, "Authentication is required.");
   const trackId = event.pathParameters?.trackId ?? "";
+  const takeId = event.pathParameters?.takeId ?? "";
 
   switch (event.routeKey) {
     case "POST /tracks": {
@@ -1012,6 +1031,39 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!track) return error(404, "Track not found.");
       const updated = await narrate(deps, track, (current) => (current.post ? { post: undefined } : undefined));
       return json(200, { track: await view(deps, updated) });
+    }
+    case "POST /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const body = parseBody(event);
+      const contentType = body?.contentType;
+      const sizeBytes = body?.sizeBytes;
+      const expectedRevision = body?.expectedRevision;
+      if (typeof contentType !== "string" || typeof sizeBytes !== "number" || (expectedRevision !== undefined && typeof expectedRevision !== "number")) {
+        return badTakeBody(deps.takes, userId, trackId, "The body must be a JSON object with contentType, a numeric sizeBytes and optionally a numeric expectedRevision.");
+      }
+      return takeResponse(201, await deps.takes.beginUpload({ userId, trackId, contentType, sizeBytes, expectedRevision }));
+    }
+    case "GET /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      return takeResponse(200, await deps.takes.list({ userId, trackId }));
+    }
+    case "POST /tracks/{trackId}/takes/{takeId}/finalize": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      // The body is optional, but one that cannot be read is refused: it may have held a revision to check.
+      const body: Record<string, unknown> | undefined = event.body ? parseBody(event) : {};
+      const expectedRevision = body?.expectedRevision;
+      if (!body || (expectedRevision !== undefined && typeof expectedRevision !== "number")) {
+        return badTakeBody(deps.takes, userId, trackId, "The body must be empty or a JSON object with a numeric expectedRevision.");
+      }
+      return takeResponse(200, await deps.takes.finalize({ userId, trackId, takeId, expectedRevision }));
+    }
+    case "GET /tracks/{trackId}/takes/{takeId}/playback": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      return takeResponse(200, await deps.takes.playback({ userId, trackId, takeId }));
+    }
+    case "DELETE /tracks/{trackId}/takes/{takeId}": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      return takeResponse(200, await deps.takes.discard({ userId, trackId, takeId }));
     }
     default:
       return error(404, "Not found.");

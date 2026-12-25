@@ -7,6 +7,7 @@ import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
+import type { TakeService } from "./takes.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
 export type { Cut, ExportFormat, Insert };
@@ -201,6 +202,8 @@ export interface Deps {
   };
   /** The Booked API, or undefined when the stack has no BookedApiUrl (linking blog posts is off). */
   booked?: Booked;
+  /** Takes recorded over parts of a track (createTakeService), or undefined when there is nowhere to keep them (their routes answer 501). */
+  takes?: TakeService;
   newId(): string;
   now(): string;
 }
@@ -768,6 +771,7 @@ function bookedError(cause: unknown): HttpResult {
 }
 
 const BOOKED_OFF = "Linking blog posts is not set up (no Booked API URL).";
+const TAKES_OFF = "Recording takes is not set up for this app.";
 
 /** Reads a post from Booked and saves its spoken text for the track, or answers why it cannot be linked. */
 async function narratedPost(deps: Deps, event: HttpEvent, track: Track, contentId: string): Promise<LinkedPost | HttpResult> {
@@ -788,6 +792,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
   const userId = event.requestContext.authorizer?.jwt?.claims?.sub;
   if (typeof userId !== "string" || userId.length === 0) return error(401, "Authentication is required.");
   const trackId = event.pathParameters?.trackId ?? "";
+  const takeId = event.pathParameters?.takeId ?? "";
 
   switch (event.routeKey) {
     case "POST /tracks": {
@@ -1012,6 +1017,37 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (!track) return error(404, "Track not found.");
       const updated = await narrate(deps, track, (current) => (current.post ? { post: undefined } : undefined));
       return json(200, { track: await view(deps, updated) });
+    }
+    // Takes. Only the service knows whether the track is the caller's, and nobody else may hear what is wrong with a
+    // request, so the fields of a body go to it unchecked.
+    case "POST /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const body = parseBody(event);
+      const begun = await deps.takes.beginUpload({ userId, trackId, contentType: body?.contentType as string, sizeBytes: body?.sizeBytes as number,
+        expectedRevision: body?.expectedRevision as number | undefined });
+      return begun.ok ? json(201, { take: begun.take, upload: begun.upload }) : error(begun.status, begun.message);
+    }
+    case "POST /tracks/{trackId}/takes/{takeId}/finalize": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      // No body expects no revision. One that cannot be read may have named one, so it is refused (as NaN), not ignored.
+      const body: Record<string, unknown> = event.body ? parseBody(event) ?? { expectedRevision: NaN } : {};
+      const finalized = await deps.takes.finalize({ userId, trackId, takeId, expectedRevision: body.expectedRevision as number | undefined });
+      return finalized.ok ? json(200, { take: finalized.take }) : error(finalized.status, finalized.message);
+    }
+    case "GET /tracks/{trackId}/takes": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const listed = await deps.takes.list({ userId, trackId });
+      return listed.ok ? json(200, { takes: listed.takes }) : error(listed.status, listed.message);
+    }
+    case "GET /tracks/{trackId}/takes/{takeId}/playback": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const playable = await deps.takes.playback({ userId, trackId, takeId });
+      return playable.ok ? json(200, { take: playable.take, url: playable.url }) : error(playable.status, playable.message);
+    }
+    case "DELETE /tracks/{trackId}/takes/{takeId}": {
+      if (!deps.takes) return error(501, TAKES_OFF);
+      const discarded = await deps.takes.discard({ userId, trackId, takeId });
+      return discarded.ok ? json(200, { take: discarded.take }) : error(discarded.status, discarded.message);
     }
     default:
       return error(404, "Not found.");

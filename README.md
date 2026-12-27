@@ -386,3 +386,37 @@ unit tests and builds.
 cd api; npm install; npm run verify            # API logic, proofreading (with a fake model), captions, and rendering (runs ffmpeg if installed)
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```
+
+### Audio inspection: detector accuracy and the review journey
+
+Two pure modules in `web/src/inspection/`, not used by the app yet: `scoring.ts` scores what a detector found
+against labeled intervals, and `reviewJourney.ts` is the review of what a scan found.
+
+```powershell
+cd web; npm ci
+npx vitest run src/inspection                                          # all of their tests
+npx vitest run src/inspection/reviewJourney.test.ts -t "in mock mode"  # only the journey, on mock mode's sample recording
+
+# Score predicted.json against labeled.json (both in web/) and print the report. Node 24 runs the TypeScript as it is.
+node -e "import('./src/inspection/scoring.ts').then((m) => console.log(JSON.stringify(m.scoreDetections(require('./predicted.json'), require('./labeled.json')), null, 2)))"
+```
+
+Both files are lists of `{"id", "category", "interval": {"startSeconds", "endSeconds"}, "trackId"?}`, with ids unique
+within each file. The rule is fixed, so reports can be compared:
+
+- A prediction and a label match only in the same category and, when both name a track, in the same track.
+- A labeled interval is found by a prediction whose intersection over union with it is at least **0.5**.
+- A label of zero length is a point event. It is found by a prediction that starts within **0.25 s** of it.
+- Each prediction and each label is used once, best pairs first (ties go by id), so a second detection of the
+  same defect is a false positive.
+
+For each category (`classes`) and over them all (`overall`) the report has `tp`, `fp`, `fn`, `precision`, `recall`,
+`f1` and `timingErrorSeconds`, how far apart matched pairs start. A figure with nothing to compute it from, like
+the precision of a category nothing was predicted for, is `null` rather than 0. `matches` and the `unmatched…Ids`
+say what became of each interval. Pass `{ cleanTrackIds: [...] }` as a third argument to count the false positives
+on tracks known to have no defects (`cleanTracks`).
+
+The journey is scan, select, preview, apply, undo and rescan, with findings dismissed and restored along the way.
+A silence is trimmed to 0.3 s and a repeated phrase is cut; for anything else it asks for a new recording. The
+mock-mode test saves its edits through the fake API of `npm run dev:mock` and checks that the editor reads them
+back. Mock mode has no detectors, so the test takes the sample's long pauses and false start as the findings.

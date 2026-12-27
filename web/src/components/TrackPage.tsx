@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Container, EmptyState, ErrorState, Skeleton, Spinner } from "@readysetcloud/ui";
 import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
+import { InspectionPanel, inspectionChip } from "../inspection/InspectionPanel";
+import type { Snapshot } from "../inspection/runner";
+import { useInspection } from "../inspection/useInspection";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
@@ -17,7 +20,7 @@ import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { nextStep, type NextStep, type NextTarget } from "./nextStep";
 import { PostLink } from "./PostLink";
-import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
+import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, ScanIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
@@ -52,6 +55,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   const proofreading = track?.transcriptStatus === "READY" && track.proofreadStatus === "RUNNING";
   const openSuggestions = suggestions.edits.filter((edit) => !isCut(edit, edits.deleted));
   const currentDigest = editsDigest(edits.cuts, edits.inserts);
+  const inspection = useInspection(api, track, player, edits.cuts, currentDigest);
   /** Whether the edits moved on from what was published, or exported where publishing is off. */
   const outdated = track?.publishEnabled
     ? !!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest
@@ -128,7 +132,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 )}
               </div>
 
-              <StatusStrip track={track} open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
+              <StatusStrip track={track} inspection={inspection.snapshot} open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
               {track.rawUrl && (
                 <NextStepLine step={nextStep({ track, openSuggestions: suggestions.loaded ? openSuggestions.length : 0, outdated })}
                   busy={!!pending.publish || edits.saveState === "saving"}
@@ -157,6 +161,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                   <PostLink api={api} track={track} setPost={setPost} proofread={() => void run("proofread")} proofreadPending={!!pending.proofread} />
                 </div>
               )}
+              {openPanel === "inspection" && track.rawUrl && <div className="status-panel"><InspectionPanel inspection={inspection} /></div>}
               {openPanel === "export" && track.rawUrl && (
                 <div className="status-panel">
                   <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
@@ -241,7 +246,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   );
 }
 
-type Panel = "sound" | "transcript" | "post" | "export";
+type Panel = "sound" | "transcript" | "post" | "inspection" | "export";
 
 const TIMELINE_KEY = "audio-enhancer.timeline";
 
@@ -303,7 +308,7 @@ function NextStepLine({ step, busy, go }: { step: NextStep; busy: boolean; go(ta
 type Tone = "working" | "done" | "error" | "idle";
 
 /** The automatic steps as one row of chips; a chip opens that step's details and actions below the row. */
-function StatusStrip({ track, open, toggle }: { track: Track; open: Panel | null | undefined; toggle(panel: Panel): void }) {
+function StatusStrip({ track, inspection, open, toggle }: { track: Track; inspection: Snapshot; open: Panel | null | undefined; toggle(panel: Panel): void }) {
   const sound: [Tone, string] = track.status === "ENHANCING" ? ["working", "Enhancing"]
     : track.status === "ENHANCED" ? ["done", "Enhanced"]
     : track.status === "FAILED" ? ["error", "Enhancement failed"]
@@ -321,6 +326,7 @@ function StatusStrip({ track, open, toggle }: { track: Track; open: Panel | null
     { panel: "transcript", tone: text[0], label: text[1], icon: <TextIcon size={16} /> },
     ...(track.bookedEnabled || track.post
       ? [{ panel: "post" as const, tone: track.post ? "done" as const : "idle" as const, label: track.post?.title ?? "Link a blog post", icon: <LinkIcon size={16} /> }] : []),
+    ...(track.rawUrl ? [{ panel: "inspection" as const, ...inspectionChip(inspection), icon: <ScanIcon size={16} /> }] : []),
     ...(track.rawUrl
       ? [{ panel: "export" as const, tone: exported === "RUNNING" || track.publication?.status === "PENDING" ? "working" as const
             : exported === "FAILED" || track.publication?.status === "FAILED" ? "error" as const : track.publication?.status === "DONE" ? "done" as const : "idle" as const,

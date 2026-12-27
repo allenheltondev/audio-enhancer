@@ -28,7 +28,7 @@ export function peaksKey(trackId: string, source: string, url: string): string {
 }
 
 /** Decodes one piece with an OfflineAudioContext at DECODE_RATE (the browser resamples while decoding). */
-const decodePiece: Decoder = async (bytes) => {
+export const decodePiece: Decoder = async (bytes) => {
   const context = new OfflineAudioContext(1, 1, DECODE_RATE);
   const buffer = await context.decodeAudioData(bytes.slice().buffer);
   return { channels: Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), sampleRate: buffer.sampleRate };
@@ -38,6 +38,14 @@ async function decode(url: string): Promise<Peaks[]> {
   const response = await fetch(url);
   if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
   return buildLevels(await streamPeaks(response.body, decodePiece));
+}
+
+/** Why reading a recording failed, for the user. `use` is what it was read for: "draw", "scan". */
+export function audioProblem(error: unknown, use: string): string {
+  return error instanceof TooLarge ? `the file is too large to ${use}`
+    : error instanceof TypeError ? "the audio could not be downloaded"
+    : error instanceof DOMException || (error instanceof Error && error.name === "EncodingError") ? "this audio format could not be decoded"
+    : "the audio could not be read";
 }
 
 /** Loads (once per key) the peaks of `url`. Nothing is fetched while `url` is undefined. */
@@ -59,14 +67,7 @@ export function usePeaks(key: string | undefined, url: string | undefined): Peak
     }
     promise.then(
       (levels) => { if (live) setState({ key, value: { status: "ready", levels } }); },
-      (error: unknown) => {
-        if (!live) return;
-        const reason = error instanceof TooLarge ? "the file is too large to draw"
-          : error instanceof TypeError ? "the audio could not be downloaded"
-          : error instanceof DOMException || (error instanceof Error && error.name === "EncodingError") ? "this audio format could not be decoded"
-          : "the audio could not be read";
-        setState({ key, value: { status: "failed", reason } });
-      });
+      (error: unknown) => { if (live) setState({ key, value: { status: "failed", reason: audioProblem(error, "draw") } }); });
     return () => { live = false; };
   }, [key]);
   return key && state?.key === key ? state.value : key ? { status: "loading" } : undefined;

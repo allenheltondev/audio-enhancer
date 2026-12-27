@@ -65,6 +65,9 @@ export const ZoomOutIcon = ({ size = 16 }: Props) => (
 export const FitIcon = ({ size = 16 }: Props) => (
   <svg {...svg(size)}><path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3M4 5v14M20 5v14" /></svg>
 );
+export const ScanIcon = ({ size = 16 }: Props) => (
+  <svg {...svg(size)}><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M8 11v2M12 8v8M16 11v2" /></svg>
+);
 export const MicIcon = ({ size = 18 }: Props) => (
   <svg {...svg(size)}><rect x="9" y="2.5" width="6" height="11.5" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" /></svg>
 );

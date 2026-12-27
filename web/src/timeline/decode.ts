@@ -1,4 +1,5 @@
-// Reading audio files a piece at a time, for waveform peaks: a whole hour never sits decoded in memory.
+// Reading audio files a piece at a time, for waveform peaks and the inspection: a whole hour never sits
+// decoded in memory.
 //
 // A single decodeAudioData call on a long file is not an option: the browser decodes at the file's
 // own sample rate before resampling, so an hour of 44.1 kHz stereo MP3 took about 2.7 GB in Chromium,
@@ -228,8 +229,24 @@ export const WHOLE_MAX_BYTES = 16 * 1024 * 1024;
 
 export class TooLarge extends Error {}
 
+/**
+ * Takes one decoded piece: an array per channel, starting at `start` seconds of the file. Its first
+ * `skip` samples belong to the piece before and are not to be used.
+ */
+export type PieceSink = (channels: Float32Array[], sampleRate: number, start: number, skip?: number) => unknown;
+
 /** Reads a byte stream into peaks, a piece at a time. */
 export async function streamPeaks(stream: ReadableStream<Uint8Array>, decode: Decoder, { rate = PEAK_RATE, pieceBytes = PIECE_BYTES } = {}): Promise<Peaks> {
+  const builder = new PeakBuilder(rate);
+  await streamPieces(stream, decode, (...piece) => builder.add(...piece), { pieceBytes });
+  return builder.peaks();
+}
+
+/**
+ * Decodes a byte stream a piece at a time and hands each piece to `take`, in order. The next piece waits
+ * for what `take` returns; if it throws, reading stops and the download with it.
+ */
+export async function streamPieces(stream: ReadableStream<Uint8Array>, decode: Decoder, take: PieceSink, { pieceBytes = PIECE_BYTES } = {}): Promise<void> {
   const reader = stream.getReader();
   let pending = new Uint8Array(0);
   let done = false;
@@ -242,7 +259,6 @@ export async function streamPeaks(stream: ReadableStream<Uint8Array>, decode: De
     pending = next;
   };
   const fill = async (bytes: number) => { while (!done && pending.length < bytes) await pull(); };
-  const builder = new PeakBuilder(rate);
   try {
     await fill(64 * 1024);
 
@@ -257,14 +273,14 @@ export async function streamPeaks(stream: ReadableStream<Uint8Array>, decode: De
         const usable = Math.min(pending.length - (pending.length % frameBytes), remaining - (remaining % frameBytes));
         if (usable > 0) {
           const channels = wavSamples(pending.subarray(0, usable), wav);
-          builder.add(channels, wav.sampleRate, frame / wav.sampleRate);
+          await take(channels, wav.sampleRate, frame / wav.sampleRate);
           frame += channels[0]!.length;
           remaining -= usable;
           pending = pending.slice(usable);
         }
         if (done || remaining < frameBytes) break;
       }
-      return builder.peaks();
+      return;
     }
 
     const flac = await headerOf(() => parseFlac(pending), fill, () => done, pending.length);
@@ -287,12 +303,12 @@ export async function streamPeaks(stream: ReadableStream<Uint8Array>, decode: De
         piece.set(flac.header);
         piece.set(pending.subarray(0, cut), flac.header.length);
         const decoded = await decode(piece);
-        builder.add(decoded.channels, decoded.sampleRate, start / flac.sampleRate);
+        await take(decoded.channels, decoded.sampleRate, start / flac.sampleRate);
         if (next === undefined) break;
         pending = pending.slice(cut);
         start = next;
       }
-      return builder.peaks();
+      return;
     }
 
     const id3 = await headerOf(() => { const n = id3Size(pending); return n === "more" ? n : { n }; }, fill, () => done, pending.length);
@@ -346,10 +362,10 @@ export async function streamPeaks(stream: ReadableStream<Uint8Array>, decode: De
         const scale = decoded.sampleRate / sampleRate;
         if (first) {
           // Decoded as the start of the file (Info frame included): the decoder trims the delay itself.
-          builder.add(decoded.channels, decoded.sampleRate, 0);
+          await take(decoded.channels, decoded.sampleRate, 0);
         } else {
           const startSample = (index - leadFrames - infoFrames) * perFrame - trim;
-          builder.add(decoded.channels, decoded.sampleRate, startSample / sampleRate, Math.round(leadFrames * perFrame * scale));
+          await take(decoded.channels, decoded.sampleRate, startSample / sampleRate, Math.round(leadFrames * perFrame * scale));
         }
         first = false;
         const keep = starts.slice(-2);
@@ -359,7 +375,7 @@ export async function streamPeaks(stream: ReadableStream<Uint8Array>, decode: De
         pending = pending.slice(at);
         if (done && pending.length < 4) break;
       }
-      return builder.peaks();
+      return;
     }
 
     // Anything else: decode it whole, if it is small enough.
@@ -369,7 +385,7 @@ export async function streamPeaks(stream: ReadableStream<Uint8Array>, decode: De
     }
     if (pending.length > WHOLE_MAX_BYTES) throw new TooLarge();
     const decoded = await decode(pending);
-    return builder.add(decoded.channels, decoded.sampleRate, 0).peaks();
+    await take(decoded.channels, decoded.sampleRate, 0);
   } finally {
     reader.cancel().catch(() => undefined);
   }

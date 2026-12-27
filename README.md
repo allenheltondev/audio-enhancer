@@ -334,6 +334,17 @@ and saves, plays and exports the same way. The waveform is computed in the brows
 read directly; FLAC and MP3 are decoded a couple of MB at a time, so an hour stays at a few hundred MB at
 most; other formats are decoded whole only up to 16 MB). If it cannot be drawn, the timeline still shows
 the words and edits.
+
+*Scan audio*, in the row of chips above the transcript, inspects the recording: it goes through the audio
+selected in the player (Original or Enhanced) as it plays with the edits, and sums up the issues it found by
+kind. For now it looks for one thing, silence of more than a second (quieter than about -50 dBFS); a pause
+already cut or shortened is not reported. The scan shows its progress and can be canceled, and the page can be
+used while it runs. Results belong to that audio and those edits: an edit or a switch to the other audio stops
+the scan or clears its results, and the chip offers to scan again. A check that fails leaves the others'
+results in place, and *Retry* runs only what failed. The file is read a couple of MB at a time and checked in
+stretches of 30 s, so memory stays about where drawing the waveform puts it, however long the recording. What a
+scan looks for is listed in `web/src/inspection/checks.ts`; another check is another entry there.
+
 Recordings can be made in the app (`#/record`, or `#/record/<contentId>` to narrate a post, which shows
 its text to read). The recorder is a console docked to the bottom of the window: a live waveform, one
 record button, the time, a level meter and the microphone as a chip; after a take it plays it back and uploads it. The microphone is opened raw

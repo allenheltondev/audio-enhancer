@@ -18,6 +18,8 @@ export interface Recorder {
   state: RecorderState;
   /** Why the microphone could not be opened, when state is "blocked". */
   problem?: string;
+  /** Whether that is because the browser does not allow it, and not because it is missing or in use. */
+  denied: boolean;
   microphones: Microphone[];
   /** The device in use ("" until one is open). */
   deviceId: string;
@@ -50,9 +52,11 @@ const SAVE_SECONDS = 4;
 
 const remembered = () => { try { return localStorage.getItem(MIC_KEY) ?? ""; } catch { return ""; } };
 
+const isDenied = (error: unknown) => error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "SecurityError");
+
 function explain(error: unknown): string {
   const name = error instanceof DOMException ? error.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError") return "The browser is blocking the microphone for this site. Allow it from the address bar, then try again.";
+  if (isDenied(error)) return "The browser is blocking the microphone for this site. Allow it from the address bar, then try again.";
   if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone was found. Plug one in, then try again.";
   if (name === "NotReadableError") return "The microphone is in use by another app, or Windows is not letting the browser use it. Close the other app, then try again.";
   return `The microphone could not be opened: ${error instanceof Error ? error.message : String(error)}`;
@@ -61,6 +65,7 @@ function explain(error: unknown): string {
 export function useRecorder(post?: { contentId: string; title: string }): Recorder {
   const [state, setState] = useState<RecorderState>("starting");
   const [problem, setProblem] = useState<string>();
+  const [denied, setDenied] = useState(false);
   const [microphones, setMicrophones] = useState<Microphone[]>([]);
   const [deviceId, setDeviceId] = useState("");
   const [wanted, setWanted] = useState(remembered);
@@ -164,10 +169,11 @@ export function useRecorder(post?: { contentId: string; title: string }): Record
       if (closed) return;
       setDeviceId(used ?? "");
       setProblem(undefined);
+      setDenied(false);
       set("ready");
     };
     set("starting");
-    open().catch((error: unknown) => { if (!closed) { setProblem(explain(error)); set("blocked"); } });
+    open().catch((error: unknown) => { if (!closed) { setProblem(explain(error)); setDenied(isDenied(error)); set("blocked"); } });
     const onChange = () => void listDevices().catch(() => {});
     navigator.mediaDevices?.addEventListener?.("devicechange", onChange);
     return () => {
@@ -212,7 +218,7 @@ export function useRecorder(post?: { contentId: string; title: string }): Record
   };
 
   return {
-    state, problem, microphones, deviceId, seconds, clipped,
+    state, problem, denied, microphones, deviceId, seconds, clipped,
     choose(id) {
       if (stateRef.current === "recording" || stateRef.current === "paused") return;
       try { localStorage.setItem(MIC_KEY, id); } catch { /* private mode: not remembered */ }

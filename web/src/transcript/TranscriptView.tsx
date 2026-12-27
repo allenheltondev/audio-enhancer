@@ -19,7 +19,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Word } from "../api/types";
 import { Button, Spinner } from "@readysetcloud/ui";
-import { AlertIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
+import { AlertIcon, MicIcon, RestoreIcon, ScissorsIcon } from "../components/icons";
 import { INSERT_DEFAULT, INSERT_MAX, INSERT_MIN, PAUSE_KEEP_MIN, PAUSE_SHORT, findPauses, type EditState, type Pause } from "./cuts";
 import { findWordIndex, formatTime, groupParagraphs, speakerLabels, type Paragraph } from "./timeline";
 
@@ -40,6 +40,8 @@ interface Props {
   onPause(after: number, keep: number | undefined): void;
   /** Add (or change) silence before word `before`; undefined removes it. */
   onInsert(before: number, duration: number | undefined): void;
+  /** Record words first..last (inclusive) again. */
+  onRetake(first: number, last: number): void;
   /** Put back what Transcribe heard for a corrected word. */
   onRevert(index: number): Promise<void>;
   /** Words a cut covers only part of (a timeline cut that splits them). */
@@ -64,7 +66,7 @@ interface Tip { index: number; top: number; left: number; state?: "reverting" | 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 const NO_WORDS: ReadonlySet<number> = new Set();
 
-export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
+export function TranscriptView({ words, activeIndex, playing, state, offScript, onWordClick, onEdit, onPause, onInsert, onRetake, onRevert, partly = NO_WORDS, reveal, suggested = NO_WORDS, focus, solo = false }: Props) {
   const deleted = state.deleted;
   const paragraphs = useMemo(() => groupParagraphs(words, { bySpeaker: !solo }), [words, solo]);
   const pauses = useMemo(() => new Map(findPauses(words).map((p) => [p.after, p])), [words]);
@@ -86,6 +88,13 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
     follow();
   }, [reveal]);
   const selection = useWordSelection(container);
+  // The toolbar is as wide as its buttons: keep all of it over the transcript.
+  const tools = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!tools.current || !container.current || !selection.position) return;
+    const half = tools.current.offsetWidth / 2;
+    tools.current.style.left = `${Math.max(half, Math.min(selection.position.left, container.current.clientWidth - half))}px`;
+  });
   const tips = useCorrectionTips(container, words, onRevert);
 
   // New words: keep the same stretch of speech selected. The browser's selection still points at the
@@ -208,8 +217,7 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
           tipProps={tips.tipProps} />
       ))}
       {selection.range && selection.position && (
-        <div className="selection-tools" role="toolbar" aria-label="Selected words"
-          style={{ top: selection.position.top, left: selection.position.left }}
+        <div className="selection-tools" role="toolbar" aria-label="Selected words" ref={tools} style={{ top: selection.position.top }}
           onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); }} onClick={(e) => e.stopPropagation()}>
           {kept > 0 && (
             <button onClick={() => edit("delete")} title="Delete or Backspace">
@@ -226,6 +234,9 @@ export function TranscriptView({ words, activeIndex, playing, state, offScript, 
               <PauseAddIcon /> Add pause
             </button>
           )}
+          <button onClick={() => onRetake(selection.range!.first, selection.range!.last)} title="Record the selected words again">
+            <MicIcon size={14} /> Retake
+          </button>
         </div>
       )}
       {editor && (
@@ -591,13 +602,12 @@ function selectWords(root: HTMLElement, first: number, last: number) {
   selection.setBaseAndExtent(from, 0, to, to.length);
 }
 
-/** Where the floating toolbar goes: centered above the first selected word, within the transcript. */
+/** Where the floating toolbar goes: centered above the first selected word. */
 function toolbarPosition(root: HTMLElement, first: number): { top: number; left: number } | undefined {
   const rect = root.querySelector(`.w[data-i="${first}"]`)?.getBoundingClientRect();
   if (!rect) return undefined;
   const box = root.getBoundingClientRect();
-  const left = Math.min(Math.max(rect.left + rect.width / 2 - box.left, 80), box.width - 80);
-  return { top: rect.top - box.top, left };
+  return { top: rect.top - box.top, left: rect.left + rect.width / 2 - box.left };
 }
 
 /**

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { AppNav, Badge, Container } from "@readysetcloud/ui";
 import { RecordPage } from "./components/RecordPage";
+import { RetakePage } from "./components/RetakePage";
 import { TrackList, forgetTracks } from "./components/TrackList";
 import { TrackPage } from "./components/TrackPage";
 import { appServices, bookedBaseUrl } from "./booked";
@@ -36,6 +37,8 @@ export function App({ services: { api, auth, mock } }: { services: Services }) {
         </Container>
       ) : route.name === "track" ? (
         <TrackPage key={route.trackId} api={api} trackId={route.trackId} />
+      ) : route.name === "retake" ? (
+        <RetakePage key={`${route.trackId}/${route.start}-${route.end}`} api={api} trackId={route.trackId} start={route.start} end={route.end} />
       ) : route.name === "record" ? (
         <RecordPage key={route.contentId ?? ""} api={api} contentId={route.contentId} />
       ) : (

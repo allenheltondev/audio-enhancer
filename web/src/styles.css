@@ -164,6 +164,22 @@
     .wave { height: 3rem; }
     .script { font-size: 1.25rem; }
   }
+
+  /* ---------- Retake (punch and roll) ---------- */
+  /* On the recording page's stage: the passage stands out from what is said around it. */
+  .retake-passage mark { background: none; color: inherit; font-weight: 700; }
+  .retake-around { color: rgb(var(--muted-foreground)); }
+  .takes { margin: 2rem 0 1rem; }
+  .takes > .job-state { margin-top: 0.5rem; }
+  .takes ul { display: grid; gap: 0.625rem; margin: 0.75rem 0 0; padding: 0; list-style: none; }
+  .take { display: grid; gap: 0.5rem; padding: 0.75rem 1rem; }
+  .take-in-use { border-color: rgb(var(--success-500)); }
+  .take-compare { flex: 1; min-width: 12rem; margin: 0; font-size: 0.875rem; color: rgb(var(--muted-foreground)); }
+  .take-compare strong { margin-right: 0.5rem; color: rgb(var(--foreground)); }
+  .take-trim { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.25rem; font-size: 0.8125rem; }
+  .take-refused { flex-basis: 100%; color: rgb(var(--error-600)); }
+  .retake-result .export-row > .job-state { flex: 1 1 16rem; } /* on a phone a line of its own, not a narrow column next to a button */
+
   .track-name { display: flex; flex-direction: column; min-width: 0; }
   .track-sub, .track-length { color: rgb(var(--muted-foreground)); font-size: 0.8125rem; white-space: nowrap; }
   .track-length { font-variant-numeric: tabular-nums; text-align: right; }
@@ -393,7 +409,7 @@
     font: 600 0.8125rem/1.3 var(--font-sans); white-space: nowrap; user-select: none; text-decoration: none;
     animation: pop 0.12s ease-out;
   }
-  .selection-tools { z-index: 12; }
+  .selection-tools { z-index: 12; flex-wrap: wrap; width: max-content; max-width: 100%; }
   .correction-tip { z-index: 11; gap: 4px; padding-left: 0.75rem; font-weight: 500; }
   .selection-tools button, .correction-tip button {
     display: inline-flex; align-items: center; gap: 0.375rem; min-height: 2.25rem; padding: 0 0.625rem;

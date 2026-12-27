@@ -340,6 +340,7 @@ record button, the time, a level meter and the microphone as a chip; after a tak
 (the browser's echo cancellation, noise suppression and automatic gain are off) and the take is a 16-bit
 mono WAV, saved to IndexedDB every few seconds so a closed tab does not lose it; the recordings page
 offers an unfinished take for upload.
+A passage of a recording can be recorded again (see [Retakes](#retakes-punch-and-roll)).
 Export renders the edits to an MP3 or WAV with captions. The file is leveled to a standard loudness
 (-16 LUFS for stereo, -19 for mono, which plays equally loud): one fixed gain from a measuring pass,
 with a peak limiter at -1.5 dBFS behind it and no compression. Added pauses are filled with the
@@ -380,9 +381,74 @@ then `npm run dev`. `npm run build` writes a static site to `web/dist`. The stac
 `http://localhost:5173` as well as the deployed web origin. `cd web; npm run verify` typechecks, runs the
 unit tests and builds.
 
+### Retakes (punch and roll)
+
+To record a passage again, select its words in the transcript and press *Retake*. The page shows the passage
+with what is said around it, above the same recorder as for a whole recording (`#/tracks/<id>/retake/<start>-<end>`,
+in seconds of the original audio). Press the red button, read, and press it again: that is a take, and there can be any
+number of them. The quiet before and after the voice is trimmed off to begin with; *Keep from* and *to* change what is
+kept. Each take says how much longer or shorter than the original it is and can be played next to it. *Use this take*
+puts it in the passage's place, and *Revert to the original* takes it out again.
+
+- Takes stay in this browser (IndexedDB) until *Discard all*, so none is lost to a reload, a closed tab or a microphone
+  the browser refuses. A recording has one retake at a time: going to another passage offers to go back to the takes
+  there are, or to discard them.
+- *Export WAV and captions* makes both files in the browser, from the recording as it was uploaded. A WAV recording
+  keeps its sample rate, and around the retake every sample of a 16-bit one is as it was; the joins get the 10 ms
+  crossfade the export worker uses. The captions after the retake move with it. Any other format is decoded whole, so
+  only files up to 16 MB can be exported here.
+- A take is not transcribed. Its captions are the passage's own words, spread over where the voice is, so they are wrong
+  where the passage was reworded.
+- The API does not know about takes. *Export* and *Publish* on the recording's page leave them out, there is no MP3 of
+  them, and the files made here do not have the cuts and pauses of the transcript. To enhance or publish the result,
+  upload it as a new recording.
+
+The steps are in `web/src/punchroll/retakeWorkflow.ts` and the making of the files in `retakeFiles.ts` next to it. Both are
+plain TypeScript, tested without a browser.
+
 ## Tests
 
 ```powershell
 cd api; npm install; npm run verify            # API logic, proofreading (with a fake model), captions, and rendering (runs ffmpeg if installed)
+cd web; npm install; npm run verify            # typecheck, unit tests (the WAV and captions of a retake among them) and the build
+cd web; npx playwright install chromium        # once: the browser for the next one
+cd web; npm run test:e2e                       # a retake from the first take to the exported files, in a real browser
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```
+
+`npm run test:e2e` (`web/e2e/`) starts mock mode on port 5174 and uses the browser's fake microphone, which beeps. It records
+two takes, trims and compares them, commits one, reloads with the microphone refused, exports and reverts. It opens the
+exported WAV and captions itself and checks them against times worked out from the sample transcript. To watch it, run
+`npx playwright test --headed` in `web/`. It needs a browser, so `npm run verify` and CI leave it out.
+
+### Retakes on a real device
+
+No test hears a real voice or sees the browser ask for the microphone. After a change to the recorder or to retakes, go
+through this list on each kind of device you support: a computer with the microphone you narrate with, an iPhone or
+iPad (Safari) and an Android phone (Chrome).
+
+Browsers only give the microphone to `https` and `localhost`. On the computer `npm run dev:mock` is enough. For an
+Android phone on a USB cable, run `adb reverse tcp:5173 tcp:5173` as well and open `http://localhost:5173` on the phone.
+An iPhone needs a deployed site. In mock mode every upload gets the sample's transcript, so use one of the recordings
+that are already there.
+
+- [ ] **Refuse the microphone.** Open a retake and block the microphone when the browser asks. The page says the browser
+      is blocking it and the red button is off. Allow it in the browser's site settings and press *Try again* (some
+      browsers want a reload): the level meter follows your voice, and the microphone named is the one you speak into.
+- [ ] **Record two takes** you can tell apart, one read well and one slower. Nothing comes out of the speakers while
+      you record. Both are listed, and the longer one says so.
+- [ ] **Listen.** Each take plays from its first sound to its last, with nothing cut off at either end. *Play the
+      original* stops before the next word.
+- [ ] **Trim** the first word off a take, play it, and put the word back.
+- [ ] **Use a take**, then reload. Close the browser completely and open the page again. Both takes, their trims and the
+      one in use are there each time, and both still play.
+- [ ] **Refuse the microphone again**, with takes recorded: they are all still there and can be exported.
+- [ ] **Export**, and open the WAV in an audio editor. It is as long as the page says, to a tenth of a second. The take is
+      in the passage's place, with no click at either end of it, and is about as loud as what is around it.
+- [ ] **Captions.** Play the WAV with the `.srt` next to it (VLC finds it by its name). The words are on time before the
+      retake, in it, and at the very end.
+- [ ] **Revert** and export again: the original is back, to the end.
+- [ ] **Use a headset.** Record a take with a Bluetooth one, which records at a lower rate than most microphones. In the
+      exported file your voice is as high and as fast as it should be.
+- [ ] **Be interrupted** (phones). Lock the screen, or take a call, in the middle of a take. The takes from before it are
+      still there, and the next one records.

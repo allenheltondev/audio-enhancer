@@ -4,6 +4,7 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
+import { retakeHref } from "../router";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
@@ -184,6 +185,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                         onWordClick={(i) => player.seek(words[i]!.start)} onRevert={revertCorrection}
                         onPause={(after, keep) => { setNotice(undefined); edits.setPauses([after], keep); }}
                         onInsert={(before, duration) => { setNotice(undefined); edits.setInsert(before, duration); }}
+                        onRetake={(first, last) => { location.hash = retakeHref(trackId, words[first]!.start, words[last]!.end); }}
                         onEdit={(action, first, last) => {
                           setNotice(undefined);
                           const range = Array.from({ length: last - first + 1 }, (_, k) => first + k);

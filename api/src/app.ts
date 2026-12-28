@@ -2,14 +2,15 @@
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
 import { BookedError, type Booked } from "./booked.js";
-import { activeInserts, editsDigest, type Cut, type Insert } from "./edits.js";
+import { EPSILON, activeInserts, editsDigest, type Cut, type Insert } from "./edits.js";
 import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
+import type { Interval, Replacement, TakeWord } from "./renderPlan.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
-export type { Cut, ExportFormat, Insert };
+export type { Cut, ExportFormat, Insert, Replacement };
 
 /** UPLOADING until the file is in S3; UPLOADED only when enhancement has not been started for it. */
 export type TrackStatus = "UPLOADING" | "UPLOADED" | "ENHANCING" | "ENHANCED" | "FAILED";
@@ -43,6 +44,8 @@ export interface Track {
   cuts?: Cut[];
   /** Silences (seconds, at a point of the original audio) the user added by editing the transcript. Missing means none. */
   inserts?: Insert[];
+  /** Passages that were recorded again, each with the part of a take that plays in its place. Missing means none. */
+  replacements?: Replacement[];
   /** The latest export of the edited audio. */
   export?: TrackExport;
   publication?: Publication;
@@ -113,9 +116,14 @@ export interface TrackExport {
   audioKey: string;
   /** Set by the worker when the track had a transcript to make captions from. */
   captionsKey?: string;
-  /** editsDigest of the cuts and inserts rendered (set again by the worker to the ones it actually read). */
+  /** editsDigest of the edits rendered (set again by the worker to the ones it actually read). */
   cutsDigest: string;
+  /** Why it is FAILED, when that is something the user has to fix: a re-recorded passage that cannot be played. */
+  error?: string;
 }
+
+/** The fingerprint of a track's edits as they are now. An export or published file with another one is out of date. */
+export const digestOf = (track: Track) => editsDigest(track.cuts ?? [], track.inserts ?? [], track.replacements);
 
 /** What the API asks the export worker to do. The worker reads everything else from the track. */
 export interface ExportJob { userId: string; trackId: string; exportId: string }
@@ -141,6 +149,11 @@ export const MAX_CUTS = 5000;
 export const MAX_INSERTS = 1000;
 export const INSERT_MIN = 0.1;
 export const INSERT_MAX = 5;
+/** Re-recorded passages: at most this many, with at most this many words in all their takes. They share the track item with the cuts. */
+export const MAX_REPLACEMENTS = 200;
+export const MAX_TAKE_WORDS = 2000;
+/** The most a take can be turned up or down (dB). */
+export const MAX_TAKE_GAIN_DB = 24;
 
 export interface Deps {
   tracks: {
@@ -416,6 +429,74 @@ export function parseInserts(value: unknown): Insert[] | string {
   return inserts;
 }
 
+const fieldsOf = (value: unknown) => (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+/** Ids become part of an S3 key, so they are kept to characters that cannot shape the path. */
+const isId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value);
+const isSeconds = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+function parseInterval(value: unknown): Interval | undefined {
+  const { start, end } = fieldsOf(value);
+  return isSeconds(start) && isSeconds(end) && end > start ? { start, end } : undefined;
+}
+
+function parseTakeWords(value: unknown): TakeWord[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const words: TakeWord[] = [];
+  for (const item of value) {
+    const { text, start, end } = fieldsOf(item);
+    if (typeof text !== "string" || !text || text.length > 100 || !isSeconds(start) || !isSeconds(end) || end < start) return undefined;
+    words.push({ text, start, end });
+  }
+  return words;
+}
+
+/**
+ * The re-recorded passages from a request body, or why they are invalid: sorted by where they are in the recording,
+ * not overlapping, each with a stretch of a take. Whether one overlaps a cut is not checked here: the editor saves
+ * while the user works, and an export says what is in its way.
+ */
+export function parseReplacements(value: unknown): Replacement[] | string {
+  if (!Array.isArray(value)) return "replacements must be an array.";
+  if (value.length > MAX_REPLACEMENTS) return `replacements can have at most ${MAX_REPLACEMENTS} items.`;
+  const replacements: Replacement[] = [];
+  for (const [i, item] of value.entries()) {
+    const fields = fieldsOf(item);
+    const { id, takeId, takeDurationSeconds, gainDb, fadeInSeconds, fadeOutSeconds } = fields;
+    if (!isId(id) || !isId(takeId)) return `replacements[${i}] needs an id and a takeId (letters, digits, - and _).`;
+    if (replacements.some((other) => other.id === id)) return `replacements[${i}] has the same id as another one.`;
+
+    const original = parseInterval(fields.original);
+    const trim = parseInterval(fields.trim);
+    if (!original || !trim) return `replacements[${i}] needs original and trim, each with 0 <= start < end (seconds).`;
+    const previous = replacements[replacements.length - 1];
+    if (previous && original.start < previous.original.end) {
+      return `replacements[${i}] must start at or after the end of the one before it (sorted, non-overlapping).`;
+    }
+    if (!isSeconds(takeDurationSeconds) || trim.end > takeDurationSeconds + EPSILON) {
+      return `replacements[${i}] needs takeDurationSeconds, the length of the take, and a trim inside it.`;
+    }
+
+    const replacement: Replacement = { id, takeId, takeDurationSeconds, original, trim };
+    if (gainDb !== undefined) {
+      if (typeof gainDb !== "number" || !(Math.abs(gainDb) <= MAX_TAKE_GAIN_DB)) return `replacements[${i}] must have a gainDb from -${MAX_TAKE_GAIN_DB} to ${MAX_TAKE_GAIN_DB}.`;
+      replacement.gainDb = gainDb;
+    }
+    for (const [name, seconds] of [["fadeInSeconds", fadeInSeconds], ["fadeOutSeconds", fadeOutSeconds]] as const) {
+      if (seconds === undefined) continue;
+      if (!isSeconds(seconds)) return `replacements[${i}] must have a ${name} of 0 or more.`;
+      replacement[name] = seconds;
+    }
+    if (fields.takeWords !== undefined) {
+      const words = parseTakeWords(fields.takeWords);
+      if (!words) return `replacements[${i}].takeWords must be a list of words, each with a text, a start and an end (seconds of the take).`;
+      replacement.takeWords = words;
+    }
+    replacements.push(replacement);
+  }
+  if (replacements.reduce((sum, { takeWords }) => sum + (takeWords?.length ?? 0), 0) > MAX_TAKE_WORDS) return `replacements can have at most ${MAX_TAKE_WORDS} takeWords in all.`;
+  return replacements;
+}
+
 /** Keep the user's file name readable in the S3 key without letting it shape the path. */
 function safeName(filename: string): string {
   return filename.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(-100) || "audio";
@@ -484,6 +565,8 @@ async function begin(deps: Deps, track: Track): Promise<Track> {
 }
 
 export const transcriptKey = (track: Track, name: string) => `transcripts/${track.userId}/${track.trackId}/${name}`;
+/** The audio of a take recorded for this track, in whatever format the browser recorded it. */
+export const takeKey = (track: Track, takeId: string) => `takes/${track.userId}/${track.trackId}/${takeId}`;
 /** The linked post's spoken text, `{ contentId, script }`, kept with the transcript so the proofreading worker can read it. */
 export const scriptKey = (track: Track) => transcriptKey(track, "script.json");
 
@@ -568,7 +651,7 @@ async function startExport(deps: Deps, track: Track, format: ExportFormat, sourc
   const exportId = deps.newId();
   const started: TrackExport = {
     exportId, status: "RUNNING", format, source, startedAt: deps.now(),
-    audioKey: `exports/${track.userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: editsDigest(track.cuts ?? [], track.inserts ?? []),
+    audioKey: `exports/${track.userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: digestOf(track),
   };
   const updated = await deps.tracks.patch(track, { export: started });
   try {
@@ -672,16 +755,16 @@ async function refreshPublication(deps: Deps, track: Track): Promise<Track> {
   }
   if (exportFor(track, pending)) return finishPublication(deps, track);
   if (track.export?.status === "RUNNING") return track;
-  return failPublication(deps, track, pending, "The export failed. Trying again often works.");
+  return failPublication(deps, track, pending, track.export?.error ?? "The export failed. Trying again often works.");
 }
 
 const EXPORT_TYPES: Record<ExportFormat, string> = { mp3: "audio/mpeg", wav: "audio/wav" };
 
 async function exportView(deps: Deps, track: Track) {
-  const { status, format, source, startedAt, cutsDigest: digest, audioKey, captionsKey } = track.export!;
+  const { status, format, source, startedAt, cutsDigest: digest, audioKey, captionsKey, error: reason } = track.export!;
   const ready = status === "READY";
   return {
-    status, format, source, startedAt, cutsDigest: digest,
+    status, format, source, startedAt, cutsDigest: digest, error: reason,
     audioUrl: ready ? await deps.storage.presignDownload(audioKey, `${baseName(track.filename)}-edited.${format}`, EXPORT_TYPES[format]) : undefined,
     captionsUrl: ready && captionsKey
       ? await deps.storage.presignDownload(captionsKey, `${baseName(track.filename)}.srt`, "application/x-subrip") : undefined,
@@ -711,10 +794,11 @@ async function summarize(deps: Deps, stored: Track) {
   } catch (cause) {
     console.error("Could not bring a track up to date for the list", cause);
   }
-  const cuts = track.cuts ?? [];
-  const inserts = track.inserts ?? [];
-  const removed = cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0);
-  const added = activeInserts(cuts, inserts).reduce((sum, insert) => sum + insert.duration, 0);
+  const { cuts = [], inserts = [], replacements = [] } = track;
+  const gone = [...cuts, ...replacements.map(({ original }) => original)].sort((a, b) => a.start - b.start);
+  const removed = gone.reduce((sum, { start, end }) => sum + end - start, 0);
+  const added = activeInserts(gone, inserts).reduce((sum, insert) => sum + insert.duration, 0)
+    + replacements.reduce((sum, { trim }) => sum + trim.end - trim.start, 0);
   return {
     trackId: track.trackId, filename: track.filename, status: track.status, createdAt: track.createdAt,
     transcriptStatus: track.transcriptStatus ?? "NONE",
@@ -722,13 +806,13 @@ async function summarize(deps: Deps, stored: Track) {
     postTitle: track.post?.title,
     duration: track.duration,
     editedDuration: track.duration === undefined ? undefined : Math.max(0, track.duration - removed + added),
-    edited: cuts.length + inserts.length > 0,
+    edited: cuts.length + inserts.length + replacements.length > 0,
     exportStatus: track.export?.status,
     /** Whether the latest export has the edits as they are now. */
-    exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(cuts, inserts),
+    exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === digestOf(track),
     publishStatus: track.publication?.status,
     /** Whether the published file has the edits as they are now. */
-    publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === editsDigest(cuts, inserts),
+    publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === digestOf(track),
   };
 }
 
@@ -741,6 +825,7 @@ async function view(deps: Deps, track: Track) {
     transcriptStatus: track.transcriptStatus ?? "NONE",
     cuts: track.cuts ?? [],
     inserts: track.inserts ?? [],
+    replacements: track.replacements ?? [],
     proofreadStatus: track.proofreadStatus ?? "NONE",
     corrections: proofreadCorrections ?? 0,
     transcriptRevision: track.transcriptRevision ?? 0,
@@ -860,7 +945,10 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       if (typeof cuts === "string") return error(400, cuts);
       const inserts = parseInserts(body.inserts);
       if (typeof inserts === "string") return error(400, inserts);
-      const updated = await deps.tracks.patch(track, { cuts, inserts });
+      // Missing leaves them as they are: an editor that only knows cuts and pauses must not drop what was re-recorded.
+      const replacements = body.replacements === undefined ? undefined : parseReplacements(body.replacements);
+      if (typeof replacements === "string") return error(400, replacements);
+      const updated = await deps.tracks.patch(track, { cuts, inserts, ...(replacements ? { replacements } : {}) });
       return json(200, { track: await view(deps, updated) });
     }
     case "POST /tracks/{trackId}/export": {
@@ -893,7 +981,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const enhanced = track.status === "ENHANCED" && !!track.enhancedKey;
       const source: ExportSource = enhanced ? "enhanced" : "raw";
       const latest = track.export;
-      const digest = editsDigest(track.cuts ?? [], track.inserts ?? []);
+      const digest = digestOf(track);
       // An MP3 of the edits as they are now, from the best audio there is, can be published as it is.
       const usable = latest?.format === "mp3" && latest.source === source && latest.cutsDigest === digest;
       if (latest?.status === "RUNNING" && !usable) return error(409, "An export is running. Publish when it has finished.");

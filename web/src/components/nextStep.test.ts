@@ -18,6 +18,12 @@ describe("nextStep", () => {
     expect(step({ publication: { status: "FAILED", name: "my-post.mp3" } })).toMatchObject({ tone: "error", action: { target: "export" } });
   });
 
+  it("asks for a re-recorded passage that cannot be exported to be fixed first", () => {
+    const problem = (track: Partial<Track> = {}) => nextStep({ track: { ...base, ...track }, openSuggestions: 2, outdated: false, exportProblem: "The passage re-recorded at 0:03.0 has no take." });
+    expect(problem()).toEqual({ tone: "error", text: "A re-recorded passage cannot be exported as it is.", action: { label: "Details", target: "export" } });
+    expect(problem({ status: "FAILED" })).toMatchObject({ text: "Enhancement failed." });
+  });
+
   it("waits for the transcript and for proofreading", () => {
     expect(step({ transcriptStatus: "TRANSCRIBING" }).tone).toBe("working");
     expect(step({ proofreadStatus: "RUNNING" }, 0).tone).toBe("working");

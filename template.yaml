@@ -274,7 +274,7 @@ Resources:
       PackageType: Image
       Timeout: 900
       MemorySize: 3008
-      EphemeralStorage: { Size: 4096 } # a 1 GB upload plus the rendered file
+      EphemeralStorage: { Size: 4096 } # a 1 GB upload plus the rendered file, and the takes it plays, decoded (about 20 MB a minute)
       Environment:
         Variables:
           TRACKS_TABLE: !Ref TracksTable
@@ -288,6 +288,7 @@ Resources:
               Resource:
                 - !Sub '${MediaBucket.Arn}/raw/*'
                 - !Sub '${MediaBucket.Arn}/enhanced/*'
+                - !Sub '${MediaBucket.Arn}/takes/*' # what re-recorded passages play
                 - !Sub '${MediaBucket.Arn}/transcripts/*'
             - Effect: Allow
               Action: [s3:PutObject, s3:AbortMultipartUpload]

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Card, SegmentedControl, Spinner } from "@readysetcloud/ui";
 import type { Cut, ExportFormat, ExportSource, Insert, Track } from "../api/types";
 import type { ExportOptions } from "../api/useTrack";
+import { uncaptioned } from "../punchroll/exportCheck";
 import { editsDigest } from "../transcript/cuts";
 import type { SaveState } from "../transcript/useEdits";
 import { CheckIcon, DownloadIcon, LinkIcon, UploadIcon } from "./icons";
@@ -13,6 +14,8 @@ interface Props {
   /** The edits as they are now, to tell whether the latest export still matches them. */
   cuts: readonly Cut[];
   inserts: readonly Insert[];
+  /** Why the edits cannot be exported as they are: a re-recorded passage that cannot be played (see exportProblem). */
+  problem?: string;
   saveState: SaveState;
   pending: boolean;
   error?: string;
@@ -24,14 +27,16 @@ interface Props {
 
 const SOURCE_NAMES: Record<ExportSource, string> = { enhanced: "enhanced", raw: "original" };
 
-export function ExportPanel({ track, cuts, inserts, saveState, pending, error, start, publish, publishPending, publishError }: Props) {
+export function ExportPanel({ track, cuts, inserts, problem, saveState, pending, error, start, publish, publishPending, publishError }: Props) {
   const latest = track.export;
   const enhanced = track.status === "ENHANCED";
   const [format, setFormat] = useState<ExportFormat>(latest?.format ?? "mp3");
   const [chosenSource, setSource] = useState<ExportSource>();
   const source = chosenSource ?? (enhanced ? "enhanced" : "raw");
   const running = latest?.status === "RUNNING";
-  const outdated = !!latest && latest.cutsDigest !== editsDigest(cuts, inserts);
+  const digest = editsDigest(cuts, inserts, track.replacements);
+  const outdated = !!latest && latest.cutsDigest !== digest;
+  const skipped = uncaptioned(track.replacements);
   // The export renders the edits saved on the server, so wait for the latest ones to land.
   const unsaved = saveState === "saving" || saveState === "failed";
   const base = track.filename.replace(/\.[^.]*$/, "");
@@ -48,8 +53,8 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
             options={(["enhanced", "raw"] as const).map((key) => ({ value: key, label: key === "enhanced" ? "Enhanced" : "Original", disabled: running }))} />
         )}
         <Button variant={!latest || outdated || latest.status === "FAILED" ? "primary" : "secondary"}
-          loading={pending || running} disabled={unsaved}
-          title={unsaved ? "Waiting for your edits to save" : undefined}
+          loading={pending || running} disabled={unsaved || !!problem}
+          title={problem ?? (unsaved ? "Waiting for your edits to save" : undefined)}
           onClick={() => start(enhanced ? { format, source } : { format })}>
           {!(pending || running) && <DownloadIcon />} {!latest || running ? "Export" : latest.status === "FAILED" ? "Try again" : "Export again"}
         </Button>
@@ -67,7 +72,9 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
             : "Long recordings can take a few minutes."}</span>
         </p>
       ) : latest.status === "FAILED" ? (
-        <Alert variant="error">The export failed. Trying again often works.</Alert>
+        <Alert variant="error">
+          {latest.error ?? "The export failed. Trying again often works."}{latest.error && outdated && " Your edits have changed since, so it is worth trying again."}
+        </Alert>
       ) : (
         <>
           <p className="job-state job-state-done" role="status">
@@ -78,12 +85,16 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
             {latest.audioUrl && <a className="btn btn-secondary btn-sm" href={latest.audioUrl} download={`${base}-edited.${latest.format}`}><DownloadIcon /> Download audio</a>}
             {latest.captionsUrl && <a className="btn btn-secondary btn-sm" href={latest.captionsUrl} download={`${base}.srt`}><DownloadIcon /> Download captions</a>}
           </div>
+          {latest.captionsUrl && !outdated && skipped > 0 && (
+            <p className="job-state">The captions skip {skipped === 1 ? "a re-recorded passage" : `${skipped} re-recorded passages`}: there is no transcript of what was said again.</p>
+          )}
         </>
       )}
       {track.publishEnabled && (
-        <Publish track={track} outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== editsDigest(cuts, inserts)}
+        <Publish track={track} outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== digest} problem={problem}
           disabled={unsaved || (running && track.publication?.status !== "PENDING")} pending={publishPending} error={publishError} publish={publish} />
       )}
+      {problem && problem !== latest?.error && <Alert variant="error">{problem}</Alert>}
       {saveState === "failed" && <Alert variant="error">Your latest edits did not save. Retry saving them before exporting.</Alert>}
       {error && <Alert variant="error">{error}</Alert>}
     </Card>
@@ -91,8 +102,8 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
 }
 
 /** Publish: the edited recording as a public MP3 named after the linked post, in the bucket the site reads from. */
-function Publish({ track, outdated, disabled, pending, error, publish }: {
-  track: Track; outdated: boolean; disabled: boolean; pending: boolean; error?: string; publish(): void;
+function Publish({ track, outdated, problem, disabled, pending, error, publish }: {
+  track: Track; outdated: boolean; problem?: string; disabled: boolean; pending: boolean; error?: string; publish(): void;
 }) {
   const publication = track.publication;
   const waiting = publication?.status === "PENDING";
@@ -115,8 +126,8 @@ function Publish({ track, outdated, disabled, pending, error, publish }: {
               {outdated && <strong className="text-warning-700"> Your edits have changed since. Publish again to replace it.</strong>}</span></>
             : <span>Publish the edited recording as a public MP3 named <strong>{name}</strong>.</span>}
         </p>
-        <Button variant={done && !outdated ? "secondary" : "primary"} loading={pending || waiting} disabled={disabled || !name}
-          title={disabled ? "Waiting for your edits to save or the running export to finish" : undefined} onClick={publish}>
+        <Button variant={done && !outdated ? "secondary" : "primary"} loading={pending || waiting} disabled={disabled || !!problem || !name}
+          title={problem ?? (disabled ? "Waiting for your edits to save or the running export to finish" : undefined)} onClick={publish}>
           {!(pending || waiting) && <UploadIcon />} {done ? "Publish again" : "Publish"}
         </Button>
       </div>

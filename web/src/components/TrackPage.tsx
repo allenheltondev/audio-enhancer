@@ -4,6 +4,7 @@ import type { ApiClient, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
+import { exportProblem } from "../punchroll/exportCheck";
 import { LONG_PAUSE_TARGET, editsDigest, findFillers, longPauses as findLongPauses } from "../transcript/cuts";
 import { EditBar } from "../transcript/EditBar";
 import { findWordIndex } from "../transcript/timeline";
@@ -17,7 +18,7 @@ import { Timeline } from "../timeline/Timeline";
 import { ExportPanel } from "./ExportPanel";
 import { nextStep, type NextStep, type NextTarget } from "./nextStep";
 import { PostLink } from "./PostLink";
-import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
+import { AlertIcon, BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
@@ -51,7 +52,10 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   }, [suggestions.edits]);
   const proofreading = track?.transcriptStatus === "READY" && track.proofreadStatus === "RUNNING";
   const openSuggestions = suggestions.edits.filter((edit) => !isCut(edit, edits.deleted));
-  const currentDigest = editsDigest(edits.cuts, edits.inserts);
+  const currentDigest = editsDigest(edits.cuts, edits.inserts, track?.replacements);
+  /** Why the edits cannot be exported or published as they are, if they cannot. */
+  const problem = useMemo(() => exportProblem(edits.cuts, edits.inserts, track?.replacements, player.duration),
+    [edits.cuts, edits.inserts, track?.replacements, player.duration]);
   /** Whether the edits moved on from what was published, or exported where publishing is off. */
   const outdated = track?.publishEnabled
     ? !!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest
@@ -71,7 +75,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   }, [showTimeline]);
   /** The details the user opened or closed; until they choose, whichever step needs them is open. */
   const [panel, setPanel] = useState<Panel | null>();
-  const openPanel = panel === undefined ? (track ? needsAttention(track) : undefined) : panel;
+  const openPanel = panel === undefined ? (track ? needsAttention(track, problem) : undefined) : panel;
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 4000);
@@ -123,14 +127,14 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                 </div>
                 {track.publishEnabled && track.rawUrl && (
                   <PublishButton track={track} pending={!!pending.publish} unsaved={edits.saveState === "saving" || edits.saveState === "failed"}
-                    outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest}
+                    outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest} problem={problem}
                     publish={publish} open={(which) => setPanel(which)} />
                 )}
               </div>
 
               <StatusStrip track={track} open={openPanel} toggle={(panel) => setPanel(openPanel === panel ? null : panel)} />
               {track.rawUrl && (
-                <NextStepLine step={nextStep({ track, openSuggestions: suggestions.loaded ? openSuggestions.length : 0, outdated })}
+                <NextStepLine step={nextStep({ track, openSuggestions: suggestions.loaded ? openSuggestions.length : 0, outdated, exportProblem: problem })}
                   busy={!!pending.publish || edits.saveState === "saving"}
                   go={(target) => {
                     if (target === "review") {
@@ -159,7 +163,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
               )}
               {openPanel === "export" && track.rawUrl && (
                 <div className="status-panel">
-                  <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
+                  <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} problem={problem} saveState={edits.saveState}
                     pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)}
                     publish={() => void run("publish")} publishPending={!!pending.publish} publishError={actionError.publish} />
                 </div>
@@ -177,7 +181,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
                         notice={notice}
                         saveState={edits.saveState} retrySave={edits.retrySave}
                         actions={track.publishEnabled && track.rawUrl && <PublishButton size="sm" track={track} pending={!!pending.publish} unsaved={edits.saveState === "saving" || edits.saveState === "failed"}
-                          outdated={outdated} publish={() => void run("publish") /* the panel is at the top of the page: leave the view alone */}
+                          outdated={outdated} problem={problem} publish={() => void run("publish") /* the panel is at the top of the page: leave the view alone */}
                           open={(p) => { setPanel(p); window.scrollTo({ top: 0, behavior: "smooth" }); }} />} />
                       <TranscriptView words={words} activeIndex={activeIndex} playing={player.playing} state={edits.view} offScript={offScriptSet}
                         partly={edits.partly} reveal={reveal} suggested={suggestedSet} focus={focus} solo={!!track.post}
@@ -258,17 +262,17 @@ function useTimelineOpen(): [boolean, () => void] {
 }
 
 /** The step that needs the user, if any: its details open by themselves. Everything else stays one line. */
-function needsAttention(track: Track): Panel | undefined {
+function needsAttention(track: Track, problem: string | undefined): Panel | undefined {
   if (track.status === "FAILED" || track.status === "UPLOADING") return "sound";
   if (track.transcriptStatus === "FAILED" || track.transcriptStatus === "NONE") return "transcript";
   if (track.transcriptStatus === "READY" && track.proofreadStatus === "FAILED") return "transcript";
-  if (track.publication?.status === "FAILED" || track.export?.status === "FAILED") return "export";
+  if (track.publication?.status === "FAILED" || track.export?.status === "FAILED" || problem) return "export";
   return undefined;
 }
 
 /** The last step of a session, always in reach: publishes, or leads to what is missing before it can. */
-function PublishButton({ track, pending, unsaved, outdated, publish, open, size }: {
-  size?: "sm"; track: Track; pending: boolean; unsaved: boolean; outdated: boolean; publish(): void; open(panel: Panel): void;
+function PublishButton({ track, pending, unsaved, outdated, problem, publish, open, size }: {
+  size?: "sm"; track: Track; pending: boolean; unsaved: boolean; outdated: boolean; problem?: string; publish(): void; open(panel: Panel): void;
 }) {
   const state = track.publication?.status;
   if (!track.post || !track.publishName) {
@@ -278,6 +282,9 @@ function PublishButton({ track, pending, unsaved, outdated, publish, open, size 
     return <Button size={size} variant="secondary" onClick={() => open("export")} title={`Published as ${track.publication!.name}`}><CheckIcon /> Published</Button>;
   }
   const busy = pending || state === "PENDING";
+  if (problem && !busy) {
+    return <Button size={size} variant="secondary" onClick={() => open("export")} title={problem}><AlertIcon /> Fix a passage to publish</Button>;
+  }
   const blocked = unsaved || track.status === "ENHANCING" || (track.export?.status === "RUNNING" && state !== "PENDING");
   return (
     <Button size={size} loading={busy} disabled={blocked} onClick={publish}

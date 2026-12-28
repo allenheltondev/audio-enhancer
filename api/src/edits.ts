@@ -8,11 +8,13 @@
 // An insert is silence added at a point of the original audio, before the word starting there. One
 // strictly inside a cut is dropped (it would sit in removed audio); one at a cut's edge is kept.
 
+import { replacementKeys, type Replacement } from "./renderPlan.js";
+
 export interface Cut { start: number; end: number }
 export interface Insert { at: number; duration: number }
 
 /** Slack for times that went through rounding (the API and transcript keep milliseconds). */
-const EPSILON = 0.0005;
+export const EPSILON = 0.0005;
 
 /** The inserts that play: those not strictly inside a cut. Both lists must be sorted. */
 export function activeInserts(cuts: readonly Cut[], inserts: readonly Insert[]): Insert[] {
@@ -59,10 +61,14 @@ export function cutsDigest(cuts: readonly Cut[]): string {
   return editsDigest(cuts, []);
 }
 
-/** The fingerprint of cuts and inserts. With no inserts it equals cutsDigest, so exports made before inserts existed still match. */
-export function editsDigest(cuts: readonly Cut[], inserts: readonly Insert[]): string {
+/**
+ * The fingerprint of cuts, inserts and re-recorded passages (which take, its trim, gain and fades). Without the
+ * last, or the last two, it is what it was before they existed, so exports made then still match.
+ */
+export function editsDigest(cuts: readonly Cut[], inserts: readonly Insert[], replacements: readonly Replacement[] = []): string {
   let text = JSON.stringify(cuts.map((cut) => [cut.start, cut.end]));
   if (inserts.length) text += JSON.stringify(inserts.map((insert) => [insert.at, insert.duration]));
+  if (replacements.length) text += JSON.stringify(replacementKeys(replacements));
   let hash = 0x811c9dc5; // FNV-1a, 32 bit
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return (hash >>> 0).toString(16).padStart(8, "0");

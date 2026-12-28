@@ -181,9 +181,9 @@ export function createMockApi(): ApiClient {
             transcriptStatus: track.transcriptStatus, proofreadStatus: track.proofreadStatus, postTitle: track.post?.title,
             duration, editedDuration: duration === undefined ? undefined : Math.max(0, duration - removed + added),
             edited: track.cuts.length + track.inserts.length > 0, exportStatus: track.export?.status,
-            exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(track.cuts, track.inserts),
+            exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(track.cuts, track.inserts, track.replacements),
             publishStatus: track.publication?.status,
-            publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === editsDigest(track.cuts, track.inserts),
+            publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === editsDigest(track.cuts, track.inserts, track.replacements),
           };
         });
       return { tracks: list, bookedEnabled: true };
@@ -277,7 +277,7 @@ export function createMockApi(): ApiClient {
       const name = nameOf(track);
       if (!name) throw new ApiError(409, "The linked post has no slug to name the file after. Link the post again.");
       const source = track.status === "ENHANCED" ? "enhanced" as const : "raw" as const;
-      const digest = editsDigest(track.cuts, track.inserts);
+      const digest = editsDigest(track.cuts, track.inserts, track.replacements);
       if (track.export?.status === "READY" && track.export.format === "mp3" && track.export.source === source && track.export.cutsDigest === digest) {
         track.publication = published(track);
         return view(track);
@@ -295,7 +295,7 @@ export function createMockApi(): ApiClient {
       const enhanced = track.status === "ENHANCED";
       const chosen = source ?? (enhanced ? "enhanced" : "raw");
       if (chosen === "enhanced" && !enhanced) throw new ApiError(409, "The track has not been enhanced.");
-      track.export = { status: "RUNNING", format, source: chosen, startedAt: new Date().toISOString(), cutsDigest: editsDigest(track.cuts, track.inserts) };
+      track.export = { status: "RUNNING", format, source: chosen, startedAt: new Date().toISOString(), cutsDigest: editsDigest(track.cuts, track.inserts, track.replacements) };
       track.exportDoneAt = Date.now() + EXPORT_MS;
       return view(track);
     },

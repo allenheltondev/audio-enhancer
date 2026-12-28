@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildSrt, cuesFor, srtTime, wrap } from "../src/captions.js";
+import { buildPlanSrt, buildSrt, cuesFor, cuesForPlan, srtTime, wrap } from "../src/captions.js";
 import { activeInserts, cutsDigest, deletedFromCuts, editsDigest, toEditedTime } from "../src/edits.js";
+import { planReplacementRender, type RenderPlanInput, type Replacement } from "../src/renderPlan.js";
 import type { Word } from "../src/transcript.js";
 
 const w = (text: string, start: number, end: number, speaker = "spk_0"): Word => ({ text, start, end, confidence: 1, speaker });
@@ -31,6 +32,15 @@ test("edits: inserts in the copies of the web app's rules: time shift, dropped i
   assert.equal(editsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }], []), "d397fd06", "no inserts: the cut digest");
   assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), cutsDigest(cuts));
   assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), editsDigest(cuts, [{ at: 3, duration: 0.6 }]));
+});
+
+test("edits: the digest covers re-recorded passages, and is what it was without them", () => {
+  const cuts = [{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }];
+  const passage: Replacement = { id: "r1", takeId: "take-a", takeDurationSeconds: 6, original: { start: 3, end: 5.5 }, trim: { start: 0.25, end: 3.125 }, gainDb: -1.5, fadeInSeconds: 0.01, fadeOutSeconds: 0.02 };
+  // The same literals are asserted in web/src/punchroll/exportCheck.test.ts, which also has what changes it.
+  assert.equal(editsDigest(cuts, [], [passage]), "0a2c2cbd");
+  assert.equal(editsDigest(cuts, [{ at: 8, duration: 0.5 }], [passage]), "2b7a8f6a");
+  assert.equal(editsDigest(cuts, [], []), "d397fd06");
 });
 
 test("srt: added pauses shift the captions after them; one inside deleted words does not", () => {
@@ -102,4 +112,50 @@ test("srt: a short cue is held a little, but not over the next one", () => {
 test("srt: nothing when every word was cut, or there are no words", () => {
   assert.equal(buildSrt([w("gone", 1, 2)], [{ start: 0, end: 3 }]), "");
   assert.equal(buildSrt([], []), "");
+});
+
+// ---- Re-recorded passages ----
+
+function planOf(input: Partial<RenderPlanInput>) {
+  const plan = planReplacementRender({ durationSeconds: 10, sampleRate: 44100, format: "wav", source: "raw", ...input });
+  assert.ok(plan.ok);
+  return plan;
+}
+const passage = (original: [number, number], trim: [number, number], more: Partial<Replacement> = {}): Replacement =>
+  ({ id: "r1", takeId: "t1", takeDurationSeconds: 9, original: { start: original[0], end: original[1] }, trim: { start: trim[0], end: trim[1] }, ...more });
+const round = (time: number) => Math.round(time * 1000) / 1000;
+
+test("srt: a re-recorded passage has the take's words, and what follows moves by the difference in length", () => {
+  const words = [w("Before", 0.5, 1), w("it.", 1.1, 1.5), w("The", 2, 2.2), w("flub.", 2.3, 2.9), w("After", 3.2, 3.6), w("it.", 3.7, 4)];
+  // 2-3 becomes 0.5-3 of the take: a second and a half longer. Words outside the trim do not play.
+  const takeWords = [{ text: "Um,", start: 0, end: 0.4 }, { text: "the", start: 0.6, end: 0.8 }, { text: "right", start: 0.9, end: 1.4 }, { text: "line.", start: 1.6, end: 2.4 }, { text: "Again?", start: 3.1, end: 3.5 }];
+  const replacements = [passage([2, 3], [0.5, 3], { takeWords })];
+  assert.equal(buildPlanSrt(words, planOf({ replacements }), replacements), [
+    "1", "00:00:00,500 --> 00:00:01,500", "Before it.", "",
+    "2", "00:00:02,100 --> 00:00:03,900", "the right line.", "",
+    "3", "00:00:04,700 --> 00:00:05,500", "After it.", "",
+  ].join("\n"));
+  // Without a transcript of the take there is nothing to say it says. The rest is still in its place.
+  assert.deepEqual(cuesForPlan(words, planOf({ replacements }), [passage([2, 3], [0.5, 3])]).map((cue) => [cue.lines[0], round(cue.start)]), [["Before it.", 0.5], ["After it.", 4.7]]);
+});
+
+test("srt: a sentence that runs on through a re-recorded passage stays one cue, by the same speaker", () => {
+  const words = [w("One", 0, 0.4, "spk_1"), w("two", 0.5, 0.9, "spk_1"), w("tree", 1, 1.4, "spk_1"), w("four.", 1.5, 1.9, "spk_1")];
+  const replacements = [passage([1, 1.45], [2, 2.5], { takeWords: [{ text: "three", start: 2, end: 2.45 }] })];
+  assert.deepEqual(cuesForPlan(words, planOf({ replacements }), replacements).map((cue) => cue.lines), [["One two three four."]]);
+});
+
+test("srt: words only partly replaced or cut are captioned while they are heard, clipped to it", () => {
+  const words = [w("Partly.", 1, 2), w("Gone.", 2.1, 2.5), w("Late.", 2.6, 3.4), w("Cut.", 5, 6), w("End.", 7, 7.5)];
+  const replacements = [passage([1.5, 3], [0, 0.5], { takeWords: [{ text: "New.", start: 0.1, end: 1.2 }] })];
+  const cues = cuesForPlan(words, planOf({ replacements, cuts: [{ start: 4.9996, end: 5.9996 }], inserts: [{ at: 7, duration: 2 }] }), replacements);
+  // "Partly." is heard 1-1.5, the take 1.5-2, "Late." from 3 at 2.0. "Cut." sticks out of its cut by less than rounding explains.
+  assert.deepEqual(cues.map((cue) => [cue.lines[0], round(cue.start)]), [["Partly.", 1], ["New.", 1.6], ["Late.", 2], ["End.", 7]]);
+  assert.equal(round(cues[1]!.end), 2, "the take's word ends where the take does");
+});
+
+test("srt: by the plan, a recording with nothing re-recorded gets the captions it always has", () => {
+  const words = [w("One.", 0.5, 0.9), w("um", 1, 1.3), w("Two", 1.4, 1.9), w("three.", 2.4, 2.9), w("Four.", 4, 4.4), w("Five.", 6, 6.5)];
+  const edits = { cuts: [{ start: 1, end: 1.4 }, { start: 3.1, end: 3.8 }], inserts: [{ at: 1.4, duration: 0.5 }, { at: 3.5, duration: 9 }, { at: 6, duration: 1.2 }] };
+  assert.equal(buildPlanSrt(words, planOf(edits), []), buildSrt(words, edits.cuts, edits.inserts));
 });

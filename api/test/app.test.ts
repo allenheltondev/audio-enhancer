@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
-import { CLAIM_STALE_MS, handle, resendNarrations, type Deps, type ExportJob, type HttpEvent, type NarrationUpdate, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
+import { CLAIM_STALE_MS, digestOf, handle, resendNarrations, type Deps, type ExportJob, type HttpEvent, type NarrationUpdate, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
 import { cutsDigest, editsDigest } from "../src/edits.js";
 import { BookedError, type Booked, type BlogPostWithText } from "../src/booked.js";
 
@@ -402,6 +402,102 @@ test("edits: invalid insert lists are rejected with a reason and change nothing"
   }
   const track = (await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
   assert.deepEqual([track.cuts, track.inserts], [[], kept]);
+});
+
+const passage = (more: Record<string, unknown> = {}) => ({ id: "r1", takeId: "take-1", takeDurationSeconds: 5, original: { start: 2, end: 4 }, trim: { start: 0.5, end: 3.5 }, ...more });
+const editsRoute = "PUT /tracks/{trackId}/edits";
+
+test("edits: re-recorded passages are saved with the cuts, and a save that does not mention them leaves them alone", async () => {
+  const { call } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  const shown = async () => (await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.replacements;
+  assert.deepEqual(await shown(), [], "none on a track from before they existed");
+  const replacements = [passage({ gainDb: -3, fadeInSeconds: 0.02, fadeOutSeconds: 0, takeWords: [{ text: "Hi.", start: 0.6, end: 1 }] }), passage({ id: "r2", original: { start: 4, end: 5 } })];
+  const saved = await call("alice", editsRoute, { trackId: "track-1", body: { cuts: [], replacements: [{ ...replacements[0], extra: "dropped" }, replacements[1]] } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.track.replacements, replacements);
+  // The editor saves cuts and pauses only. A cut over a passage is saved too: it is the export that says so.
+  await call("alice", editsRoute, { trackId: "track-1", body: { cuts: [{ start: 3, end: 6 }], inserts: [] } });
+  assert.deepEqual(await shown(), replacements);
+  await call("alice", editsRoute, { trackId: "track-1", body: { cuts: [], replacements: [] } });
+  assert.deepEqual(await shown(), []);
+});
+
+test("edits: invalid re-recorded passages are rejected with a reason and change nothing", async () => {
+  const { call } = world();
+  await call("alice", "POST /tracks", { body: upload });
+  await call("alice", editsRoute, { trackId: "track-1", body: { cuts: [], replacements: [passage()] } });
+  const word = { text: "Hi", start: 1, end: 2 };
+  const bad: [string, unknown][] = [
+    ["not an array", passage()],
+    ["too many", Array.from({ length: 201 }, (_, i) => passage({ id: `r${i}`, original: { start: i, end: i + 1 } }))],
+    ["item not an object", ["r1"]],
+    ["no id", [passage({ id: "" })]],
+    ["a take id that would leave the track's folder", [passage({ takeId: "../../bob/track-9/take-1" })]],
+    ["two with one id", [passage(), passage({ original: { start: 5, end: 6 } })]],
+    ["no original", [passage({ original: undefined })]],
+    ["empty original", [passage({ original: { start: 2, end: 2 } })]],
+    ["reversed trim", [passage({ trim: { start: 3, end: 1 } })]],
+    ["negative trim", [passage({ trim: { start: -1, end: 1 } })]],
+    ["trim outside the take", [passage({ trim: { start: 1, end: 5.1 } })]],
+    ["a take of unknown length", [passage({ takeDurationSeconds: undefined })]],
+    ["unsorted", [passage({ original: { start: 6, end: 7 } }), passage({ id: "r2" })]],
+    ["overlapping", [passage(), passage({ id: "r2", original: { start: 3.5, end: 5 } })]],
+    ["gain not a number", [passage({ gainDb: "loud" })]],
+    ["too loud", [passage({ gainDb: 24.1 })]],
+    ["negative fade", [passage({ fadeOutSeconds: -0.1 })]],
+    ["words not a list", [passage({ takeWords: "Hi" })]],
+    ["a word without a time", [passage({ takeWords: [{ text: "Hi" }] })]],
+    ["too many words", [passage({ takeWords: Array(1001).fill(word) }), passage({ id: "r2", original: { start: 5, end: 6 }, takeWords: Array(1000).fill(word) })]],
+  ];
+  for (const [name, replacements] of bad) {
+    const result = await call("alice", editsRoute, { trackId: "track-1", body: { cuts: [{ start: 9, end: 10 }], replacements } });
+    assert.equal(result.status, 400, name);
+    assert.match(result.body.message, /replacements/, name);
+  }
+  const track = (await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  assert.deepEqual([track.cuts, track.replacements], [[], [passage()]]);
+});
+
+test("export: another take, trim, gain or fade makes the export and the published file out of date", async () => {
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  w.objects.add("raw/alice/track-1/my_episode.m4a");
+  w.deps.publisher = { async publish(_source, name) { return `https://pub.example/${name}`; } };
+  const track = () => w.tracks.get("alice/track-1")!;
+  const save = (more: Record<string, unknown>) => w.call("alice", editsRoute, { trackId: "track-1", body: { cuts: [{ start: 6, end: 7 }], replacements: [passage(more)] } });
+  await save({});
+  w.tracks.set("alice/track-1", { ...track(), status: "UPLOADED", duration: 10, post: { contentId: "c-2", title: "T", url: null, slug: "my-post" } });
+  const publish = () => w.call("alice", "POST /tracks/{trackId}/publish", { trackId: "track-1" });
+  await publish();
+  assert.equal(track().export!.cutsDigest, digestOf(track()));
+  assert.notEqual(track().export!.cutsDigest, cutsDigest([{ start: 6, end: 7 }]));
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "READY" } });
+  await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" }); // publishes it
+
+  const row = async () => (await w.call("alice", "GET /tracks")).body.tracks[0];
+  const first = await row();
+  assert.deepEqual([first.exportCurrent, first.publishCurrent, first.edited], [true, true, true]);
+  assert.equal(first.editedDuration, 10 - 1 - 2 + 3, "a second cut, and two seconds that became three");
+  for (const change of [{ takeId: "take-2" }, { trim: { start: 0.5, end: 3 } }, { gainDb: 2 }, { fadeInSeconds: 0.1 }, { fadeOutSeconds: 0.1 }]) {
+    await save(change);
+    const changed = await row();
+    assert.deepEqual([changed.exportCurrent, changed.publishCurrent], [false, false], JSON.stringify(change));
+    await save({});
+    assert.equal((await row()).exportCurrent, true, "and back");
+  }
+  // Publishing uses the export there is only while it has the takes as they are now.
+  assert.equal((await publish()).status, 200);
+  assert.equal(w.exported.length, 1);
+  await save({ takeId: "take-2" });
+  assert.equal((await publish()).status, 202);
+  assert.equal(w.exported.length, 2);
+
+  // The worker could not play that take: its reason is shown, for the export and for the publication that waited for it.
+  const error = "The passage re-recorded at 0:02.0 has no take that can be played.";
+  w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "FAILED", error } });
+  const failed = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  assert.deepEqual([failed.export.status, failed.export.error, failed.publication.status, failed.publication.error], ["FAILED", error, "FAILED", error]);
 });
 
 test("export: the digest covers inserts, and equals the cut digest without them", async () => {

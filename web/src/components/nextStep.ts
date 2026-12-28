@@ -17,16 +17,19 @@ export interface NextStepInput {
   openSuggestions: number;
   /** Whether the edits differ from the ones the publication (or, without publishing, the export) was made from. */
   outdated: boolean;
+  /** Why the edits cannot be exported as they are (see exportProblem). */
+  exportProblem?: string;
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
-export function nextStep({ track, openSuggestions, outdated }: NextStepInput): NextStep {
+export function nextStep({ track, openSuggestions, outdated, exportProblem }: NextStepInput): NextStep {
   if (track.status === "UPLOADING") return { tone: "error", text: "The upload did not finish.", action: { label: "Details", target: "sound" } };
   if (track.transcriptStatus === "FAILED") return { tone: "error", text: "Transcription failed.", action: { label: "Details", target: "transcript" } };
   if (track.status === "FAILED") return { tone: "error", text: "Enhancement failed.", action: { label: "Details", target: "sound" } };
   if (track.publication?.status === "FAILED") return { tone: "error", text: "Publishing failed.", action: { label: "Details", target: "export" } };
   if (track.export?.status === "FAILED") return { tone: "error", text: "The export failed.", action: { label: "Details", target: "export" } };
+  if (exportProblem) return { tone: "error", text: "A re-recorded passage cannot be exported as it is.", action: { label: "Details", target: "export" } };
   if (track.transcriptStatus === "TRANSCRIBING") return { tone: "working", text: "Transcribing. The transcript shows up here when it is ready." };
   if (track.transcriptStatus !== "READY") return { tone: "todo", text: "This recording has no transcript yet.", action: { label: "Transcribe", target: "transcript" } };
   if (track.proofreadStatus === "RUNNING") return { tone: "working", text: "Proofreading. You can start editing; suggested edits arrive when it finishes." };

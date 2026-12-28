@@ -127,8 +127,8 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `POST /tracks/{trackId}/uploaded` | Called by the web app when the upload to S3 finishes: starts transcription (which proofreading follows) and enhancement by themselves. 409 until the file is in S3. Reading a track whose upload was never reported does the same |
 | `POST /tracks/{trackId}/enhance` | Starts enhancement again (the first run starts by itself); 503 when the enhancement service cannot be reached |
 | `POST /tracks/{trackId}/transcribe` | Starts an Amazon Transcribe job (en-US, 2 speakers) again (the first starts by itself); 202, 409 before the upload exists, or 503 when Transcribe refuses the job |
-| `GET /tracks/{trackId}` | Status (`UPLOADING`, `UPLOADED`, `ENHANCING`, `ENHANCED`, `FAILED`, with `enhanceError` when enhancement could not be started), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts`, `inserts` and download links |
-| `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}], "inserts"?: [{"at", "duration"}]}` | Saves the edits: the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000) and the added pauses (sorted by `at`, one per point, 0.1 to 5 s each, at most 1000; missing means none); returns the track |
+| `GET /tracks/{trackId}` | Status (`UPLOADING`, `UPLOADED`, `ENHANCING`, `ENHANCED`, `FAILED`, with `enhanceError` when enhancement could not be started), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts`, `inserts`, `replacements` and download links |
+| `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}], "inserts"?: [{"at", "duration"}], "replacements"?: [...]}` | Saves the edits: the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000), the added pauses (sorted by `at`, one per point, 0.1 to 5 s each, at most 1000; missing means none) and the re-recorded passages (below; sorted, non-overlapping, at most 200; missing leaves them as they are); returns the track |
 | `GET /tracks/{trackId}/offscript` | For a READY transcript with a linked post: `{offScript: {transcriptRevision, contentId, wordCount, words: [n, ...]}}`, the indices of the words that do not follow the post (below). 409 without a transcript, a linked post or its stored text |
 | `POST /tracks/{trackId}/export` with `{"format": "mp3" \| "wav", "source"?: "enhanced" \| "raw"}` | Renders the saved edits to a file, with captions when there is a transcript; 202. `source` defaults to enhanced once the track is ENHANCED; 409 before the upload exists or for enhanced audio that does not. While one is running, returns it instead of starting another |
 | `POST /tracks/{trackId}/proofread` | Proofreads the transcript again, from Transcribe's words; 202. 409 until the transcript is READY. While one is running, returns it instead of starting another |
@@ -152,8 +152,8 @@ Media objects expire after 90 days.
 `cuts` (`[]` when none) is what the transcript editor removed: ranges of the original audio, in
 seconds, sorted and non-overlapping. `inserts` (`[]` when none, and on tracks saved before they existed)
 is the silence it added: `{at, duration}`, `at` in seconds of the original audio (the start of the word the
-pause comes before), `duration` 0.1 to 5 s. They are the only edit state stored; the web app derives
-which words are deleted and which pauses are shortened from them:
+pause comes before), `duration` 0.1 to 5 s. With `replacements` (below) they are the only edit state stored;
+the web app derives which words are deleted and which pauses are shortened from them:
 
 - A deleted run of words is cut from its first word's start to the next kept word's start, so the pause
   after it goes too.
@@ -168,17 +168,40 @@ which words are deleted and which pauses are shortened from them:
   deleted. Restoring such a word takes its own span out of the cut, so the word plays and the rest stays cut.
   When proofreading rewrites the words, timeline cuts keep their times.
 
+`replacements` (`[]` when none, and on tracks saved before they existed) are the passages that were recorded again
+("punch and roll"): `{id, takeId, takeDurationSeconds, original: {start, end}, trim: {start, end}, gainDb?,
+fadeInSeconds?, fadeOutSeconds?, takeWords?}`. In an export the part `trim` of the take plays in place of
+`original`. It can be longer or shorter, and everything after it moves. The take's audio is the object
+`takes/<user>/<track>/<takeId>` in the media bucket, in any format ffmpeg reads; `takeDurationSeconds` is its
+length, and `takeWords` (`[{text, start, end}]`, in the take's time) what is said in it, for the captions.
+Passages may touch each other or a cut but not overlap: one that overlaps a cut is saved, but cannot be exported.
+An added pause strictly inside a passage is ignored; one at its start plays before the take, one at its end after
+it. The web app does not place takes itself yet, and its player still plays the original there.
+
 `export` (absent until the first one) is `{status: RUNNING | READY | FAILED, format, source, startedAt,
-cutsDigest, audioUrl?, captionsUrl?}`. A worker Lambda with ffmpeg removes the cuts (with a 10 ms
+cutsDigest, audioUrl?, captionsUrl?, error?}`. A worker Lambda with ffmpeg removes the cuts (with a 10 ms
 crossfade at each join, so the result is exactly as long as the cuts imply), inserts digital silence of
 each added pause's length at its place (fading the audio out and in over 5 ms either side, inside the audio,
 so the length stays exact: the original, minus the cuts, plus the inserts) and writes an MP3 (128k
 mono / 192k stereo) or 24-bit WAV at the source's sample rate, and an `.srt` of the kept words timed to
 the edited audio (added pauses shift the captions after them). Poll until `READY` for the download links.
-It renders the edits saved when it starts: compare `cutsDigest` (a fingerprint of the cuts and inserts;
-with no inserts it is the cut list's alone, so older exports still compare) with the current edits to tell
-whether it is out of date. One still `RUNNING`
+It renders the edits saved when it starts: compare `cutsDigest` (a fingerprint of the cuts, the inserts and the
+replacements with their take, trim, gain and fades; what a track does not have leaves it as it was, so older
+exports still compare) with the current edits to tell whether it is out of date. One still `RUNNING`
 after 20 minutes is reported as `FAILED`.
+
+A track with `replacements` is rendered from a plan (`api/src/renderPlan.ts`): which stretch of the recording, or
+of which take, plays when. The worker decodes the recording and the takes first and plans by their real length.
+Every time in the plan is rounded to a sample on its own, so the file has the planned length however many edits
+there are: to a sample for WAV, and within 50 ms for MP3, whose codec pads it. A take plays as loud as it was
+recorded (mixing its channels to the recording's does not change that) plus `gainDb`, with its fades, or one of
+10 ms where it has none. Where the recording plays right up to a take, the two are crossfaded inside it. The captions
+are timed by the same plan: a passage's words give way to `takeWords`, or to a gap when there are none.
+
+If a take is missing, cannot be decoded or is shorter than its trim, or a passage overlaps a cut or is outside the
+recording, the export is `FAILED` and `error` says which passage it is and what to do; it never goes out with the
+old audio in its place. The web app makes the same plan with the same code, so it says so before an export is
+started. Takes play as they were recorded, also in an export of the enhanced audio.
 
 ## Proofreading
 

@@ -1,4 +1,5 @@
 // The API's shapes and the one interface the UI talks to. Real and mock clients implement it.
+import type { Replacement } from "../punchroll/renderPlan";
 
 /** UPLOADING until the file has arrived; UPLOADED only on a track whose enhancement has not been started. */
 export type TrackStatus = "UPLOADING" | "UPLOADED" | "ENHANCING" | "ENHANCED" | "FAILED";
@@ -57,6 +58,8 @@ export interface Track extends TrackBase {
   cuts: Cut[];
   /** Silences added by editing the transcript. Empty when none. */
   inserts: Insert[];
+  /** Passages that were recorded again, each with the part of a take that plays in its place. None on older recordings. */
+  replacements?: Replacement[];
   /** The latest export of the edited audio, if any. */
   export?: TrackExport;
   /** Proofreading of the transcript, which starts by itself once the transcript is READY. */
@@ -107,8 +110,10 @@ export interface TrackExport {
   format: ExportFormat;
   source: ExportSource;
   startedAt: string;
-  /** editsDigest() of the cuts and inserts the export renders; compare with the current one to see if it is out of date. */
+  /** editsDigest() of the edits the export renders; compare with the current one to see if it is out of date. */
   cutsDigest: string;
+  /** Why it is FAILED, when that is something to fix in the edits. */
+  error?: string;
   /** Presigned downloads, present once READY. Captions only when the track had a transcript. */
   audioUrl?: string;
   captionsUrl?: string;

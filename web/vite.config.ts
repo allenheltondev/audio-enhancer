@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [react()],
-  // Mock mode runs the API's off-script detection (pure TypeScript in ../api/src) in the browser.
+  // The editor checks exports with the API's render plan, and mock mode runs its off-script detection (pure TypeScript in ../api/src).
   server: { port: 5173, strictPort: true, fs: { allow: [".", "../api/src"] } },
   test: { include: ["src/**/*.test.ts"] },
 });

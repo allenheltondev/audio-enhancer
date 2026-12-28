@@ -13,6 +13,7 @@ export function createHttpClient(baseUrl: string, getToken: () => Promise<string
   }
   const track = (data: { track: Track }): Track => ({
     ...data.track, transcriptStatus: data.track.transcriptStatus ?? "NONE", cuts: data.track.cuts ?? [], inserts: data.track.inserts ?? [],
+    replacements: data.track.replacements ?? [],
     proofreadStatus: data.track.proofreadStatus ?? "NONE", corrections: data.track.corrections ?? 0, transcriptRevision: data.track.transcriptRevision ?? 0,
   });
   const path = (trackId: string, rest = "") => `/tracks/${encodeURIComponent(trackId)}${rest}`;

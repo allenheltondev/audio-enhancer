@@ -4,6 +4,7 @@ import { RecordPage } from "./components/RecordPage";
 import { TrackList, forgetTracks } from "./components/TrackList";
 import { TrackPage } from "./components/TrackPage";
 import { appServices, bookedBaseUrl } from "./booked";
+import { RetakePage } from "./punchroll/RetakePage";
 import { parseRoute, useHash } from "./router";
 import type { Services } from "./services";
 
@@ -36,6 +37,8 @@ export function App({ services: { api, auth, mock } }: { services: Services }) {
         </Container>
       ) : route.name === "track" ? (
         <TrackPage key={route.trackId} api={api} trackId={route.trackId} />
+      ) : route.name === "retake" ? (
+        <RetakePage key={route.trackId} api={api} trackId={route.trackId} />
       ) : route.name === "record" ? (
         <RecordPage key={route.contentId ?? ""} api={api} contentId={route.contentId} />
       ) : (

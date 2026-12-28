@@ -380,6 +380,73 @@ then `npm run dev`. `npm run build` writes a static site to `web/dist`. The stac
 `http://localhost:5173` as well as the deployed web origin. `cd web; npm run verify` typechecks, runs the
 unit tests and builds.
 
+## Re-record a passage (punch and roll)
+
+`#/retake/<trackId>` (not linked from the app yet) replaces a passage of a recording with a new take. Choose the
+first and last word to replace, record takes of it, trim each and compare it with the original by ear and by
+length, then *Use this take*. *Export WAV and captions* downloads the recording with the take in it, and *Revert
+to the original* takes it out again. The microphone is asked for only by *Turn on the microphone*.
+
+It all happens in the browser, and neither the track nor its edits change. The takes, their trims and the one in
+use are kept in IndexedDB, so a reload comes back to them, until *Start over*.
+
+- It works on the original recording, without the cuts and added pauses made on its page. To enhance the result,
+  upload the exported file as a new recording.
+- One passage at a time, in recordings of up to 20 minutes with a transcript.
+- The export is a 16-bit WAV at the recording's sample rate, with a 5 ms fade on either side of each join. It does
+  not match the take's level to the recording's, and there is no MP3.
+- Captions show a take as saying what is in *What you will say*. When each word is said is an estimate: the
+  text is spread over the voice in the take, as nothing recognizes speech in the browser.
+
+`web/src/punchroll/retakeWorkflow.ts` holds the rules (what a commit does to the length and the caption words, what
+is refused, what a save contains), `retakeFiles.ts` makes the two files and `retakeStore.ts` keeps the takes.
+
+### Check it locally
+
+```powershell
+cd web; npm ci
+npx vitest run src/punchroll   # the rules, the generated files and the whole journey
+npm run verify                 # typecheck, every test and the build, as in CI
+npm run dev:mock               # then open http://localhost:5173/#/retake/t-episode-12
+```
+
+`retakeJourney.test.ts` is the journey: it clicks through the real page on the mock API, in a simulated browser with a
+microphone whose samples are known. The microphone is refused, then allowed; two takes are recorded, trimmed,
+compared and committed in turn; the app is loaded again from what it stored; the files are exported; and the
+take is reverted. The WAV and the captions are read back by the tests' own readers and checked, sample by sample and
+cue by cue, against times worked out by hand from the sample transcript.
+
+To try the page without a microphone, start Chrome with a fake one, which beeps (Chrome takes the flags only for a
+profile that is not open yet, hence one of its own):
+
+```powershell
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --user-data-dir="$env:TEMP\retake" --use-fake-device-for-media-stream --use-fake-ui-for-media-stream "http://localhost:5173/#/retake/t-episode-12"
+```
+
+### Check it on a real device
+
+A simulated browser cannot tell how a microphone, a permission prompt or a join behaves. Before relying on a
+change here, go through this on a computer with Chrome or Edge, on an Android phone and in Safari on an iPhone, and
+note the device, browser and microphone. Browsers only give the microphone to `https:` and `localhost`. On Android,
+start the app with `npm run dev:mock -- --host 127.0.0.1`, connect the phone by USB, run
+`adb reverse tcp:5173 tcp:5173` and open the same localhost address on the phone. On an iPhone, use a deployed app
+and one of your own recordings.
+
+- [ ] Opening the page asks for nothing. *Turn on the microphone* does; refuse it. The page says that the browser
+      is blocking it.
+- [ ] Allow it in the browser's settings for the site, then *Try again* (or reload). The level moves with your voice.
+- [ ] Record two takes that differ, with a second of silence before and after your voice. Each is as long as a
+      stopwatch says, and plays back at the right speed and pitch. Repeat with a Bluetooth headset.
+- [ ] Trim the silence off one. *Play* starts and stops where it was trimmed, and is loud enough while the
+      microphone is on.
+- [ ] Use one take, then the other. The length under *Result* changes by the difference between them.
+- [ ] Reload; on a phone, also lock the screen and switch apps. The passage, both takes, the trims and the one in use
+      are still there, and nothing asks for the microphone.
+- [ ] Export, and play the file with its captions in another player. There is no click at either join, the audio
+      around them is as it was, the captions after the passage are in time, and the length is the one under *Result*.
+- [ ] Revert and export again: it is the original.
+- [ ] Leave the page. The browser stops showing that the microphone is in use.
+
 ## Tests
 
 ```powershell

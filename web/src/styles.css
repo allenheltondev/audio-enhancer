@@ -164,6 +164,20 @@
     .wave { height: 3rem; }
     .script { font-size: 1.25rem; }
   }
+
+  /* ---------- Re-recording a passage ---------- */
+  .retake-words {
+    max-height: 40dvh; margin: 0; padding: 0.625rem 0.75rem; overflow-y: auto; border: 1px solid rgb(var(--border)); border-radius: var(--radius-lg);
+    background: rgb(var(--surface)); font-size: 1.0625rem; line-height: 1.9;
+  }
+  .retake-word { padding: 0 0.15em; border-radius: var(--radius-sm); color: inherit; cursor: pointer; }
+  .retake-word:hover:not(:disabled) { background: rgb(var(--muted)); }
+  .retake-word[aria-pressed="true"], .retake-word[aria-pressed="true"]:hover { background: rgb(var(--warning-200) / 0.7); }
+  .retake-word:disabled { cursor: default; }
+  .retake-edge { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) 3.5rem; align-items: center; gap: 0.75rem; font-size: 0.8125rem; }
+  .retake-edge input { width: 100%; accent-color: rgb(var(--primary-600)); }
+  .retake-edge > :last-child { text-align: right; }
+
   .track-name { display: flex; flex-direction: column; min-width: 0; }
   .track-sub, .track-length { color: rgb(var(--muted-foreground)); font-size: 0.8125rem; white-space: nowrap; }
   .track-length { font-variant-numeric: tabular-nums; text-align: right; }

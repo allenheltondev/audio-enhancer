@@ -80,6 +80,8 @@ interface MockTrack extends Track {
   uploadedUrl?: string;
 }
 
+/** What the API stores with an export and compares it by. */
+const digestOf = (track: Track) => editsDigest(track.cuts, track.inserts, track.replacements);
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -180,10 +182,10 @@ export function createMockApi(): ApiClient {
             trackId: track.trackId, filename: track.filename, status: track.status, createdAt: track.createdAt,
             transcriptStatus: track.transcriptStatus, proofreadStatus: track.proofreadStatus, postTitle: track.post?.title,
             duration, editedDuration: duration === undefined ? undefined : Math.max(0, duration - removed + added),
-            edited: track.cuts.length + track.inserts.length > 0, exportStatus: track.export?.status,
-            exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(track.cuts, track.inserts),
+            edited: track.cuts.length + track.inserts.length + (track.replacements?.length ?? 0) > 0, exportStatus: track.export?.status,
+            exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === digestOf(track),
             publishStatus: track.publication?.status,
-            publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === editsDigest(track.cuts, track.inserts),
+            publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === digestOf(track),
           };
         });
       return { tracks: list, bookedEnabled: true };
@@ -277,7 +279,7 @@ export function createMockApi(): ApiClient {
       const name = nameOf(track);
       if (!name) throw new ApiError(409, "The linked post has no slug to name the file after. Link the post again.");
       const source = track.status === "ENHANCED" ? "enhanced" as const : "raw" as const;
-      const digest = editsDigest(track.cuts, track.inserts);
+      const digest = digestOf(track);
       if (track.export?.status === "READY" && track.export.format === "mp3" && track.export.source === source && track.export.cutsDigest === digest) {
         track.publication = published(track);
         return view(track);
@@ -295,7 +297,7 @@ export function createMockApi(): ApiClient {
       const enhanced = track.status === "ENHANCED";
       const chosen = source ?? (enhanced ? "enhanced" : "raw");
       if (chosen === "enhanced" && !enhanced) throw new ApiError(409, "The track has not been enhanced.");
-      track.export = { status: "RUNNING", format, source: chosen, startedAt: new Date().toISOString(), cutsDigest: editsDigest(track.cuts, track.inserts) };
+      track.export = { status: "RUNNING", format, source: chosen, startedAt: new Date().toISOString(), cutsDigest: digestOf(track) };
       track.exportDoneAt = Date.now() + EXPORT_MS;
       return view(track);
     },

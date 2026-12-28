@@ -51,7 +51,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   }, [suggestions.edits]);
   const proofreading = track?.transcriptStatus === "READY" && track.proofreadStatus === "RUNNING";
   const openSuggestions = suggestions.edits.filter((edit) => !isCut(edit, edits.deleted));
-  const currentDigest = editsDigest(edits.cuts, edits.inserts);
+  const currentDigest = editsDigest(edits.cuts, edits.inserts, track?.replacements);
   /** Whether the edits moved on from what was published, or exported where publishing is off. */
   const outdated = track?.publishEnabled
     ? !!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest
@@ -159,7 +159,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
               )}
               {openPanel === "export" && track.rawUrl && (
                 <div className="status-panel">
-                  <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
+                  <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} duration={player.duration} saveState={edits.saveState}
                     pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)}
                     publish={() => void run("publish")} publishPending={!!pending.publish} publishError={actionError.publish} />
                 </div>

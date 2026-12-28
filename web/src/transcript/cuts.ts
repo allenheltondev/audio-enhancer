@@ -20,7 +20,7 @@
 //
 // Inserts: an added pause sits at the start of the word it comes before. An insert strictly inside
 // a cut is dropped (it would sit in removed audio); one at a cut's edge is kept and plays there.
-import type { Cut, Edits, Insert, Word } from "../api/types";
+import type { Cut, Edits, Insert, Replacement, Word } from "../api/types";
 
 /** Slack for times that went through rounding (the API and transcript keep milliseconds). */
 const EPSILON = 0.0005;
@@ -147,10 +147,19 @@ export function cutsDigest(cuts: readonly Cut[]): string {
   return editsDigest(cuts, []);
 }
 
-/** The fingerprint of cuts and inserts. With no inserts it equals cutsDigest, so older exports still match. */
-export function editsDigest(cuts: readonly Cut[], inserts: readonly Insert[]): string {
+/**
+ * The fingerprint of cuts, inserts and replacements (each with its selected take, trim, level and fades). Without
+ * replacements it is that of the cuts and inserts, and with no inserts either it equals cutsDigest, so older exports
+ * still match.
+ */
+export function editsDigest(cuts: readonly Cut[], inserts: readonly Insert[], replacements: readonly Replacement[] = []): string {
   let text = JSON.stringify(cuts.map((cut) => [cut.start, cut.end]));
   if (inserts.length) text += JSON.stringify(inserts.map((insert) => [insert.at, insert.duration]));
+  if (replacements.length) {
+    text += JSON.stringify([...replacements].sort((a, b) => a.original.start - b.original.start).map((r) => [
+      r.id, r.takeId, r.original.start, r.original.end, r.trim.start, r.trim.end, r.gainDb ?? 0, r.fadeInSeconds ?? 0, r.fadeOutSeconds ?? 0,
+    ]));
+  }
   let hash = 0x811c9dc5; // FNV-1a, 32 bit
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return (hash >>> 0).toString(16).padStart(8, "0");

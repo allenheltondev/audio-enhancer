@@ -414,6 +414,46 @@ test("export: the digest covers inserts, and equals the cut digest without them"
   assert.equal(editsDigest(cuts, []), cutsDigest(cuts));
 });
 
+test("export: a selected take, its trim, level and fades are part of what an export is compared by; its storage keys stay here", async () => {
+  const { call, tracks } = await uploaded();
+  const row = async () => (await call("alice", "GET /tracks")).body.tracks[0];
+  const stored = () => tracks.get("alice/track-1")!;
+  const replacement = { id: "r1", takeId: "a", original: { start: 1, end: 2 }, trim: { start: 0, end: 1.5 } };
+  assert.equal((await row()).edited, false);
+  tracks.set("alice/track-1", { ...stored(), replacements: [replacement], takes: [
+    { takeId: "a", rawKey: "raw/alice/track-1/takes/a.wav", enhancedKey: "enhanced/a.flac", duration: 1.6 }, { takeId: "b", rawKey: "raw/alice/track-1/takes/b.wav" },
+  ] });
+  assert.equal((await row()).edited, true);
+
+  const started = (await call("alice", exportRoute, { trackId: "track-1", body: { format: "wav" } })).body.track;
+  assert.equal(started.export.cutsDigest, editsDigest([], [], [replacement]));
+  assert.notEqual(started.export.cutsDigest, editsDigest([], []));
+  assert.deepEqual(started.replacements, [replacement]);
+  assert.deepEqual(started.takes, [{ takeId: "a", duration: 1.6, enhanced: true }, { takeId: "b", enhanced: false }]);
+  assert.ok(!JSON.stringify(started).includes("takes/a.wav") && !JSON.stringify(started).includes("enhanced/a.flac"));
+
+  tracks.set("alice/track-1", { ...stored(), export: { ...stored().export!, status: "READY" } });
+  assert.equal((await row()).exportCurrent, true);
+  for (const change of [{ takeId: "b" }, { trim: { start: 0.1, end: 1.5 } }, { gainDb: -2 }, { fadeInSeconds: 0.2 }, { fadeOutSeconds: 0.2 }]) {
+    tracks.set("alice/track-1", { ...stored(), replacements: [{ ...replacement, ...change }] });
+    assert.equal((await row()).exportCurrent, false, JSON.stringify(change));
+  }
+  tracks.set("alice/track-1", { ...stored(), replacements: [replacement] });
+  assert.equal((await row()).exportCurrent, true, "back to what was exported");
+  // Saving cuts and pauses, as the editor does by itself, leaves the replacements alone.
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [], inserts: [] } });
+  assert.deepEqual(stored().replacements, [replacement]);
+});
+
+test("export: why an export could not be rendered is shown, and forgotten by the next one", async () => {
+  const { call, tracks } = await uploaded();
+  await call("alice", exportRoute, { trackId: "track-1", body: { format: "wav" } });
+  const track = tracks.get("alice/track-1")!;
+  tracks.set("alice/track-1", { ...track, export: { ...track.export!, status: "FAILED", error: "No take is selected for the replaced passage at 0:01." } });
+  assert.equal((await call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.export.error, "No take is selected for the replaced passage at 0:01.");
+  assert.equal((await call("alice", exportRoute, { trackId: "track-1", body: { format: "wav" } })).body.track.export.error, undefined);
+});
+
 test("saving edits while a status refresh is in flight keeps both changes", async () => {
   const { call, objects, deps } = world();
   await call("alice", "POST /tracks", { body: upload });
@@ -1028,6 +1068,32 @@ test("publish: copies a current MP3 export to the public bucket under the post's
   await w.call("alice", route, { trackId: "track-1" });
   w.tracks.set("alice/track-1", { ...track(), export: { ...track().export!, status: "FAILED" } });
   assert.equal((await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.publication.status, "FAILED");
+});
+
+test("publish: selecting another take makes the published file out of date, and a take that cannot play says so", async () => {
+  const route = "POST /tracks/{trackId}/publish";
+  const w = bookedWorld();
+  await w.call("alice", "POST /tracks", { body: upload });
+  w.objects.add(w.tracks.get("alice/track-1")!.rawKey);
+  w.deps.publisher = { async publish(_sourceKey, name) { return `https://pub.example/${name}`; } };
+  const track = () => w.tracks.get("alice/track-1")!;
+  const set = (fields: Partial<Track>) => w.tracks.set("alice/track-1", { ...track(), ...fields });
+  const replacement = { id: "r1", takeId: "a", original: { start: 1, end: 2 }, trim: { start: 0, end: 1 } };
+  set({ status: "UPLOADED", post: { contentId: "c-2", title: "T", url: null, slug: "post" }, replacements: [replacement] });
+
+  await w.call("alice", route, { trackId: "track-1" });
+  set({ export: { ...track().export!, status: "READY" } });
+  assert.equal((await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track.publication.status, "DONE");
+  assert.equal((await w.call("alice", "GET /tracks")).body.tracks[0].publishCurrent, true);
+
+  set({ replacements: [{ ...replacement, takeId: "b" }] });
+  assert.equal((await w.call("alice", "GET /tracks")).body.tracks[0].publishCurrent, false);
+  assert.equal((await w.call("alice", route, { trackId: "track-1" })).status, 202, "rendered again, not reused");
+  assert.equal(w.exported.length, 2);
+  const error = "The take for the replaced passage at 0:01 has no audio that can be used.";
+  set({ export: { ...track().export!, status: "FAILED", error } });
+  const { publication } = (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  assert.deepEqual([publication.status, publication.error], ["FAILED", error]);
 });
 
 test("suggestions: read from what the proofreading worker stored, and only for a finished run", async () => {

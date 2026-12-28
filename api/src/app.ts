@@ -2,14 +2,14 @@
 // All AWS access goes through Deps so the logic can be tested without AWS.
 
 import { BookedError, type Booked } from "./booked.js";
-import { activeInserts, editsDigest, type Cut, type Insert } from "./edits.js";
+import { activeInserts, editsDigest, type Cut, type Insert, type Replacement } from "./edits.js";
 import { findOffScript } from "./offscript.js";
 import type { ExportFormat } from "./render.js";
 import { countCorrections, revertWords } from "./proofread.js";
 import { markdownForReading, markdownToScript } from "./script.js";
 import { normalizeTranscript, type Transcript } from "./transcript.js";
 
-export type { Cut, ExportFormat, Insert };
+export type { Cut, ExportFormat, Insert, Replacement };
 
 /** UPLOADING until the file is in S3; UPLOADED only when enhancement has not been started for it. */
 export type TrackStatus = "UPLOADING" | "UPLOADED" | "ENHANCING" | "ENHANCED" | "FAILED";
@@ -43,6 +43,10 @@ export interface Track {
   cuts?: Cut[];
   /** Silences (seconds, at a point of the original audio) the user added by editing the transcript. Missing means none. */
   inserts?: Insert[];
+  /** Passages of the original audio a take plays in place of (punch and roll). Missing means none. */
+  replacements?: Replacement[];
+  /** The recordings made to replace passages, selected or not. Missing means none. */
+  takes?: Take[];
   /** The latest export of the edited audio. */
   export?: TrackExport;
   publication?: Publication;
@@ -70,6 +74,19 @@ export interface Track {
   outbox?: NarrationUpdate[];
   /** Set exactly while `outbox` holds something. The table's `unsent` index lists these rows for `resendNarrations`. */
   unsent?: "1";
+}
+
+/**
+ * A recording made to replace a passage. Its audio is kept as the track's is: the upload under raw/ and the enhanced
+ * version under enhanced/, which the export worker may read.
+ */
+export interface Take {
+  takeId: string;
+  rawKey: string;
+  /** Set once there is an enhanced version. An enhanced export needs it. */
+  enhancedKey?: string;
+  /** Length in seconds. */
+  duration?: number;
 }
 
 export interface LinkedPost { contentId: string; title: string; url: string | null; slug?: string | null }
@@ -113,9 +130,14 @@ export interface TrackExport {
   audioKey: string;
   /** Set by the worker when the track had a transcript to make captions from. */
   captionsKey?: string;
-  /** editsDigest of the cuts and inserts rendered (set again by the worker to the ones it actually read). */
+  /** trackDigest of the edits rendered (set again by the worker to the ones it actually read). */
   cutsDigest: string;
+  /** Why it FAILED, in words for the user, when the edits could not be rendered as they are (a take without audio, say). */
+  error?: string;
 }
+
+/** The fingerprint of the track's edits: an export or publication with the same one has them as they are now. */
+export const trackDigest = (track: Track) => editsDigest(track.cuts ?? [], track.inserts ?? [], track.replacements);
 
 /** What the API asks the export worker to do. The worker reads everything else from the track. */
 export interface ExportJob { userId: string; trackId: string; exportId: string }
@@ -568,7 +590,7 @@ async function startExport(deps: Deps, track: Track, format: ExportFormat, sourc
   const exportId = deps.newId();
   const started: TrackExport = {
     exportId, status: "RUNNING", format, source, startedAt: deps.now(),
-    audioKey: `exports/${track.userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: editsDigest(track.cuts ?? [], track.inserts ?? []),
+    audioKey: `exports/${track.userId}/${track.trackId}/${exportId}.${format}`, cutsDigest: trackDigest(track),
   };
   const updated = await deps.tracks.patch(track, { export: started });
   try {
@@ -672,16 +694,16 @@ async function refreshPublication(deps: Deps, track: Track): Promise<Track> {
   }
   if (exportFor(track, pending)) return finishPublication(deps, track);
   if (track.export?.status === "RUNNING") return track;
-  return failPublication(deps, track, pending, "The export failed. Trying again often works.");
+  return failPublication(deps, track, pending, track.export?.error ?? "The export failed. Trying again often works.");
 }
 
 const EXPORT_TYPES: Record<ExportFormat, string> = { mp3: "audio/mpeg", wav: "audio/wav" };
 
 async function exportView(deps: Deps, track: Track) {
-  const { status, format, source, startedAt, cutsDigest: digest, audioKey, captionsKey } = track.export!;
+  const { status, format, source, startedAt, cutsDigest: digest, audioKey, captionsKey, error: reason } = track.export!;
   const ready = status === "READY";
   return {
-    status, format, source, startedAt, cutsDigest: digest,
+    status, format, source, startedAt, cutsDigest: digest, error: reason,
     audioUrl: ready ? await deps.storage.presignDownload(audioKey, `${baseName(track.filename)}-edited.${format}`, EXPORT_TYPES[format]) : undefined,
     captionsUrl: ready && captionsKey
       ? await deps.storage.presignDownload(captionsKey, `${baseName(track.filename)}.srt`, "application/x-subrip") : undefined,
@@ -722,13 +744,13 @@ async function summarize(deps: Deps, stored: Track) {
     postTitle: track.post?.title,
     duration: track.duration,
     editedDuration: track.duration === undefined ? undefined : Math.max(0, track.duration - removed + added),
-    edited: cuts.length + inserts.length > 0,
+    edited: cuts.length + inserts.length + (track.replacements?.length ?? 0) > 0,
     exportStatus: track.export?.status,
     /** Whether the latest export has the edits as they are now. */
-    exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === editsDigest(cuts, inserts),
+    exportCurrent: track.export?.status === "READY" && track.export.cutsDigest === trackDigest(track),
     publishStatus: track.publication?.status,
     /** Whether the published file has the edits as they are now. */
-    publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === editsDigest(cuts, inserts),
+    publishCurrent: track.publication?.status === "DONE" && track.publication.cutsDigest === trackDigest(track),
   };
 }
 
@@ -741,6 +763,8 @@ async function view(deps: Deps, track: Track) {
     transcriptStatus: track.transcriptStatus ?? "NONE",
     cuts: track.cuts ?? [],
     inserts: track.inserts ?? [],
+    /** The takes without their storage keys: what the editor needs to tell whether an export can use them. */
+    takes: track.takes?.map((take) => ({ takeId: take.takeId, duration: take.duration, enhanced: !!take.enhancedKey })),
     proofreadStatus: track.proofreadStatus ?? "NONE",
     corrections: proofreadCorrections ?? 0,
     transcriptRevision: track.transcriptRevision ?? 0,
@@ -893,7 +917,7 @@ export async function handle(deps: Deps, event: HttpEvent): Promise<HttpResult> 
       const enhanced = track.status === "ENHANCED" && !!track.enhancedKey;
       const source: ExportSource = enhanced ? "enhanced" : "raw";
       const latest = track.export;
-      const digest = editsDigest(track.cuts ?? [], track.inserts ?? []);
+      const digest = trackDigest(track);
       // An MP3 of the edits as they are now, from the best audio there is, can be published as it is.
       const usable = latest?.format === "mp3" && latest.source === source && latest.cutsDigest === digest;
       if (latest?.status === "RUNNING" && !usable) return error(409, "An export is running. Publish when it has finished.");

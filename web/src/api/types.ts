@@ -57,6 +57,10 @@ export interface Track extends TrackBase {
   cuts: Cut[];
   /** Silences added by editing the transcript. Empty when none. */
   inserts: Insert[];
+  /** Passages a take plays in place of. Missing on recordings without any. */
+  replacements?: Replacement[];
+  /** The takes recorded for them, selected or not. */
+  takes?: Take[];
   /** The latest export of the edited audio, if any. */
   export?: TrackExport;
   /** Proofreading of the transcript, which starts by itself once the transcript is READY. */
@@ -107,8 +111,10 @@ export interface TrackExport {
   format: ExportFormat;
   source: ExportSource;
   startedAt: string;
-  /** editsDigest() of the cuts and inserts the export renders; compare with the current one to see if it is out of date. */
+  /** editsDigest() of the edits the export renders; compare with the current one to see if it is out of date. */
   cutsDigest: string;
+  /** Why it FAILED, when the edits themselves could not be rendered. */
+  error?: string;
   /** Presigned downloads, present once READY. Captions only when the track had a transcript. */
   audioUrl?: string;
   captionsUrl?: string;
@@ -127,6 +133,32 @@ export interface Cut {
 export interface Insert {
   at: number;
   duration: number;
+}
+
+/**
+ * A passage of the original audio that part of a take plays in place of (punch and roll). `original` is in seconds of
+ * the original audio and `trim` in seconds of the take. They need not be equally long: what follows moves.
+ */
+export interface Replacement {
+  id: string;
+  /** The selected take. Missing while there is none. */
+  takeId?: string;
+  original: { start: number; end: number };
+  trim: { start: number; end: number };
+  /** Level change of the take in dB. Missing means 0. */
+  gainDb?: number;
+  /** Fades at the take's ends, in seconds. Missing means 0. */
+  fadeInSeconds?: number;
+  fadeOutSeconds?: number;
+}
+
+/** A recording made to replace a passage. */
+export interface Take {
+  takeId: string;
+  /** Length in seconds, when known. */
+  duration?: number;
+  /** Whether there is an enhanced version of it, which an enhanced export needs. */
+  enhanced: boolean;
 }
 
 /** What the transcript editor saves. */

@@ -14,14 +14,24 @@
 // silence, or with `roomTone` the recording's own background: its quietest half second, looped, and
 // crossfaded with the audio either side so the pause does not sound like a dropout.
 //
+// Replaced passages (punch and roll) go through the render plan (render-plan.ts). The takes are decoded
+// to raw PCM first, so their lengths and the recording's are known to the frame, and the plan says what
+// plays where, or why the edit cannot be rendered. The Cutter then drops the replaced passages with the
+// cuts, and a stage between it and the pauses plays the chosen part of each take in the gap, at its
+// level and with its fades. The two sides of these joins fade instead of crossfading, so nothing of a
+// replaced passage is heard. That PCM is read from disk as the encoder asks for it: memory stays flat.
+//
 // With `loudness` the output is leveled to that integrated loudness (LUFS): a first pass through
 // ffmpeg's loudnorm measures the edited audio, and the render applies one fixed gain with a peak
 // limiter behind it. No compression, so the dynamics of the voice are untouched.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { createReadStream } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { Cut, Insert } from "./edits.js";
+import type { Cut, Insert, Replacement } from "./edits.js";
+import { planReplacementRender, withTakeLengths, type RenderPlan } from "./render-plan.js";
 
 export type ExportFormat = "mp3" | "wav";
 
@@ -46,7 +56,9 @@ export class Cutter {
   private region = 0;
   private position = 0; // frames of input seen
 
-  constructor(cuts: readonly Cut[], sampleRate: number, private readonly channels: number, fadeSeconds = FADE_SECONDS) {
+  /** `filled` has the frames where cuts start that a take plays in place of: no crossfade there, the take has its own fades. */
+  constructor(cuts: readonly Cut[], sampleRate: number, private readonly channels: number, fadeSeconds = FADE_SECONDS,
+    filled: ReadonlySet<number> = new Set()) {
     const frames = cutFrames(cuts, sampleRate);
     // Kept parts between them; the last runs to the end of the input, whatever its length.
     const kept: [number, number][] = [];
@@ -74,7 +86,8 @@ export class Cutter {
       const [, a] = kept[k]!;
       const b = kept[k + 1]![0];
       // Shorter fades where the cut or a neighboring part is too short to give the fade room.
-      const h = Math.min(half, Math.floor((b - a) / 2), Math.floor(length(kept[k]!) / 2), Math.floor(length(kept[k + 1]!) / 2));
+      const h = filled.has(a) ? 0
+        : Math.min(half, Math.floor((b - a) / 2), Math.floor(length(kept[k]!) / 2), Math.floor(length(kept[k + 1]!) / 2));
       add({ kind: "keep", start: cursor, end: a - h });
       add({ kind: "out", start: a - h, end: a + h, join: h });
       add({ kind: "drop", start: a + h, end: b - h, join: h });
@@ -180,6 +193,14 @@ export function placeInserts(cuts: readonly Cut[], inserts: readonly Insert[], s
   return placed.sort((a, b) => a.at - b.at);
 }
 
+/** The gain at frame `p` of audio that fades in over `fadeIn` frames from frame `start` and out over `fadeOut` frames to frame `end`. */
+function fadeGain(p: number, start: number, fadeIn: number, end: number, fadeOut: number): number {
+  let gain = 1;
+  if (end - p <= fadeOut) gain *= Math.sin((Math.PI / 2) * (end - p - 0.5) / fadeOut);
+  if (p - start < fadeIn) gain *= Math.sin((Math.PI / 2) * (p - start + 0.5) / fadeIn);
+  return gain;
+}
+
 /**
  * Adds silence to interleaved float samples fed through push() in any chunk sizes, then end(): the
  * second stage, after the Cutter. The `fade` frames before each silence fade out and the ones after
@@ -210,12 +231,7 @@ export class Inserter {
 
   /** Gain of input frame p from the fades around the inserts just before and just after it. */
   private gain(p: number): number {
-    let gain = 1;
-    const after = this.inserts[this.next];
-    if (after && this.fade > 0 && after.at - p <= this.fade) gain *= Math.sin((Math.PI / 2) * (after.at - p - 0.5) / this.fade);
-    const before = this.inserts[this.next - 1];
-    if (before && this.fade > 0 && p - before.at < this.fade) gain *= Math.sin((Math.PI / 2) * (p - before.at + 0.5) / this.fade);
-    return gain;
+    return fadeGain(p, this.inserts[this.next - 1]?.at ?? -Infinity, this.fade, this.inserts[this.next]?.at ?? Infinity, this.fade);
   }
 
   push(input: Float32Array): Float32Array {
@@ -336,16 +352,26 @@ export function loopTone(samples: Float32Array, channels: number, overlap: numbe
   return loop;
 }
 
+/** Reads a stream of float PCM bytes as samples, a chunk at a time: what is left of `unit` bytes waits for the next chunk. */
+function sampleReader(unit: number): (chunk: Buffer) => Float32Array {
+  let rest = Buffer.alloc(0);
+  return (chunk) => {
+    const data = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+    const usable = data.length - (data.length % unit);
+    rest = Buffer.from(data.subarray(usable));
+    // Float32Array needs 4-byte alignment; pipe chunks usually have it, so copy only when they do not.
+    const aligned = data.byteOffset % 4 === 0 ? data : Buffer.from(data);
+    return new Float32Array(aligned.buffer, aligned.byteOffset, usable / 4);
+  };
+}
+const bytes = (samples: Float32Array) => Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
+
 /** A pass-through that shows every chunk of interleaved float PCM to `see`, in whole samples. */
 function tapStream(see: (samples: Float32Array) => void): Transform {
-  let rest = Buffer.alloc(0);
+  const read = sampleReader(4);
   return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
-      const data = rest.length ? Buffer.concat([rest, chunk]) : chunk;
-      const usable = data.length - (data.length % 4);
-      rest = Buffer.from(data.subarray(usable));
-      const aligned = data.byteOffset % 4 === 0 ? data : Buffer.from(data);
-      see(new Float32Array(aligned.buffer, aligned.byteOffset, usable / 4));
+      see(read(chunk));
       callback(null, chunk);
     },
   });
@@ -356,22 +382,115 @@ interface Stage { push(input: Float32Array): Float32Array; end(): Float32Array }
 
 /** The Cutter as a stream of little-endian 32-bit float PCM bytes (ffmpeg's f32le). */
 export function cutStream(cutter: Stage, channels: number): Transform {
-  const frameBytes = 4 * channels;
-  let rest = Buffer.alloc(0);
-  const bytes = (samples: Float32Array) => Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
+  const read = sampleReader(4 * channels);
   return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
-      const data = rest.length ? Buffer.concat([rest, chunk]) : chunk;
-      const usable = data.length - (data.length % frameBytes);
-      rest = Buffer.from(data.subarray(usable));
-      // Float32Array needs 4-byte alignment; pipe chunks usually have it, so copy only when they do not.
-      const aligned = data.byteOffset % 4 === 0 ? data : Buffer.from(data);
-      callback(null, bytes(cutter.push(new Float32Array(aligned.buffer, aligned.byteOffset, usable / 4))));
+      callback(null, bytes(cutter.push(read(chunk))));
     },
     flush(callback) {
       callback(null, bytes(cutter.end()));
     },
   });
+}
+
+/** A take placed on the cut output: `frames` of it play before output frame `at`. */
+export interface PlacedTake {
+  at: number;
+  frames: number;
+  /** Linear. */
+  gain: number;
+  /** The fades at its ends, in frames. */
+  fadeIn: number;
+  fadeOut: number;
+  /** Opens the part that plays: interleaved float PCM at the recording's rate and channels. */
+  open(): AsyncIterable<Buffer>;
+}
+
+/**
+ * Plays takes in the gaps the Cutter leaves for them: the stage between it and the Inserter. The recording fades
+ * out and in over `fade` frames either side of a take, and the take over at least as many at its own ends, all inside
+ * the audio, so there is no click and the length stays exact. A generator, so that a take of many minutes is passed
+ * on piece by piece rather than held.
+ */
+export function takeStream(takes: readonly PlacedTake[], channels: number, fade: number) {
+  /** The samples from frame `from` on, each frame at its gain. */
+  const shape = (samples: Float32Array, from: number, gainAt: (frame: number) => number) => {
+    const output = new Float32Array(samples.length);
+    for (let i = 0; i < samples.length; i += channels) {
+      const gain = gainAt(from + i / channels);
+      for (let c = 0; c < channels; c++) output[i + c] = samples[i + c]! * gain;
+    }
+    return bytes(output);
+  };
+
+  async function* play(take: PlacedTake): AsyncGenerator<Buffer> {
+    const least = Math.min(fade, Math.floor(take.frames / 2));
+    const fadeIn = Math.max(take.fadeIn, least);
+    const fadeOut = Math.max(take.fadeOut, least);
+    const read = sampleReader(4 * channels);
+    let from = 0;
+    for await (const chunk of take.open()) {
+      const samples = read(chunk);
+      yield shape(samples, from, (frame) => take.gain * fadeGain(frame, 0, fadeIn, take.frames, fadeOut));
+      from += samples.length / channels;
+    }
+  }
+
+  return async function* (source: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+    const read = sampleReader(4 * channels);
+    let next = 0;
+    let position = 0; // frames of the recording passed on
+    for await (const chunk of source) {
+      const samples = read(chunk);
+      const first = position;
+      const last = first + samples.length / channels;
+      while (position < last) {
+        while (next < takes.length && takes[next]!.at <= position) yield* play(takes[next++]!);
+        const start = takes[next - 1]?.at ?? -Infinity;
+        const end = takes[next]?.at ?? Infinity;
+        const to = Math.min(last, end);
+        const run = samples.subarray((position - first) * channels, (to - first) * channels);
+        const joins = position - start < fade || end - to < fade;
+        yield joins ? shape(run, position, (frame) => fadeGain(frame, start, fade, end, fade)) : bytes(run);
+        position = to;
+      }
+    }
+    while (next < takes.length) yield* play(takes[next++]!);
+  };
+}
+
+/**
+ * A render plan of a recording of `frames` frames as the stages take it: what the Cutter drops, the takes that fill some
+ * of it, and the pauses, all in frames. `openTake` opens part of a take's PCM.
+ */
+export function placePlan(plan: RenderPlan, sampleRate: number, frames: number,
+  openTake: (takeId: string, from: number, frames: number) => AsyncIterable<Buffer>) {
+  const cuts: Cut[] = [];
+  const filled = new Set<number>();
+  const takes: PlacedTake[] = [];
+  const pauses: PlacedInsert[] = [];
+  let source = 0; // frames of the recording passed
+  let kept = 0; // how many of them are kept
+  let taken = 0; // frames of takes put in
+  const dropTo = (frame: number) => { if (frame > source) cuts.push({ start: source / sampleRate, end: frame / sampleRate }); };
+  for (const segment of plan.segments) {
+    const from = Math.round(segment.sourceStartSeconds * sampleRate);
+    const length = segment.outputEndFrame - segment.outputStartFrame;
+    if (segment.kind === "source") {
+      dropTo(from);
+      source = from + length;
+      kept += length;
+    } else if (segment.kind === "take") {
+      filled.add(source);
+      takes.push({ at: kept, frames: length, gain: segment.gain, fadeIn: Math.round(segment.fadeInSeconds * sampleRate),
+        fadeOut: Math.round(segment.fadeOutSeconds * sampleRate), open: () => openTake(segment.takeId!, from, length) });
+      taken += length;
+    } else {
+      pauses.push({ at: kept + taken, frames: length });
+    }
+  }
+  dropTo(frames);
+  return { cuts, filled, takes, pauses };
 }
 
 export interface Tools { ffmpeg: string; ffprobe: string }
@@ -438,10 +557,82 @@ export function levelGain(measured: number | undefined, target: number): number 
   return Math.abs(gain) < 0.1 ? undefined : gain;
 }
 
+/** A replacement and the file its selected take is in. Without a file the edit cannot be rendered, and the plan says so. */
+export interface TakeFile extends Replacement { path?: string }
+
+/** The edit cannot be rendered as it is. The message says why, for the user. */
+export class RenderRefused extends Error {}
+
+/**
+ * Decodes a take to raw PCM in a file beside it, at the recording's rate and channels. Only that says how long it is to
+ * the frame, and a pass can then read just the part that plays.
+ */
+async function decodeTake(path: string, sampleRate: number, channels: number, tools: Tools): Promise<{ file: string; frames: number }> {
+  const own = (await probe(path, tools)).channels;
+  const args = ffmpegArgs(path, "", "wav", sampleRate, channels).decode;
+  // ffmpeg's own mono to stereo turns the level down by 3 dB, which would leave a mono take quieter than the recording.
+  const widen = own === 1 && channels === 2 ? ["-af", "pan=stereo|c0=c0|c1=c0"] : [];
+  const file = `${path}.pcm`;
+  const output = await open(file, "w");
+  try {
+    await finished(spawn(tools.ffmpeg, [...args.slice(0, -1), ...widen, "pipe:1"], { stdio: ["ignore", output.fd, "pipe"] }), "Decoding a take");
+  } finally {
+    await output.close();
+  }
+  return { file, frames: Math.floor((await stat(file)).size / (4 * channels)) };
+}
+
+/** How many frames a recording decodes to. What an MP3 or M4A says of its own length is an estimate. */
+async function countFrames(input: string, sampleRate: number, channels: number, tools: Tools): Promise<number> {
+  const decoder = spawn(tools.ffmpeg, ffmpegArgs(input, "", "wav", sampleRate, channels).decode, { stdio: ["ignore", "pipe", "pipe"] });
+  let size = 0;
+  decoder.stdout!.on("data", (chunk: Buffer) => { size += chunk.length; });
+  await finished(decoder, "Decoding");
+  return Math.floor(size / (4 * channels));
+}
+
+/**
+ * Plans an edit with replacements and gets its takes ready for the stages. Also returns the replacements as they are
+ * rendered. Throws RenderRefused when the edit cannot be rendered.
+ */
+async function prepareTakes(input: string, cuts: readonly Cut[], format: ExportFormat, sampleRate: number, channels: number,
+  { inserts = [], replacements = [], source = "raw", log }: RenderOptions, tools: Tools) {
+  const takes = new Map<string, { file: string; frames: number }>();
+  for (const { takeId, path } of replacements) {
+    if (!takeId || !path || takes.has(takeId)) continue;
+    try {
+      takes.set(takeId, await decodeTake(path, sampleRate, channels, tools));
+    } catch (error) {
+      log?.(`Take ${takeId} could not be decoded: ${error instanceof Error ? error.message : String(error)}`); // the plan refuses it
+    }
+  }
+  const frames = await countFrames(input, sampleRate, channels, tools);
+  // On whole frames, which is all that can be cut, the plan's lengths are exactly what the stages keep and add.
+  const whole = (seconds: number) => Math.round(seconds * sampleRate) / sampleRate;
+  const range = ({ start, end }: Cut): Cut => ({ start: whole(start), end: whole(end) });
+  const rendered = withTakeLengths(replacements, frames / sampleRate, ({ takeId }) => {
+    const take = takes.get(takeId ?? "");
+    return take && take.frames / sampleRate;
+  }).map((r) => ({ ...r, original: range(r.original), trim: range(r.trim) }));
+  const plan = planReplacementRender({
+    durationSeconds: frames / sampleRate, sampleRate, channels, format, source, cuts: cuts.map(range),
+    inserts: inserts.map(({ at, duration }) => ({ at: whole(at), duration: whole(duration) })), replacements: rendered,
+  });
+  if (!plan.ok) throw new RenderRefused(plan.message);
+  const frameBytes = 4 * channels;
+  const placed = placePlan(plan, sampleRate, frames, (takeId, from, count) =>
+    createReadStream(takes.get(takeId)!.file, { start: from * frameBytes, end: (from + count) * frameBytes - 1 }));
+  return { ...placed, frames: plan.outputFrames, rendered };
+}
+
 export interface RenderOptions {
   tools?: Tools;
   fadeSeconds?: number;
   inserts?: readonly Insert[];
+  /** Passages to replace with takes, from `source`'s version of each take. */
+  replacements?: readonly TakeFile[];
+  /** Which version of the recording this is. */
+  source?: "raw" | "enhanced";
   /** Fill added pauses with the recording's own room tone in place of digital silence. */
   roomTone?: boolean;
   /** Level the output to this integrated loudness in LUFS (see targetLoudness). */
@@ -450,15 +641,20 @@ export interface RenderOptions {
 }
 
 /**
- * Writes `input` minus `cuts`, plus pauses at `inserts`, to `output`, keeping its sample rate and
- * channels (more than two are mixed to stereo). With `roomTone` or `loudness` the input is decoded
- * twice: once to listen (find the room tone, measure the loudness of the edit), once to write.
+ * Writes `input` minus `cuts`, plus pauses at `inserts`, with takes in place of the passages in
+ * `replacements`, to `output`, keeping its sample rate and channels (more than two are mixed to stereo).
+ * With `roomTone` or `loudness` the input is decoded twice: once to listen (find the room tone, measure
+ * the loudness of the edit), once to write; with replacements also once before, to plan them.
+ *
+ * Returns the replacements as rendered, which is what captions have to go by: a trim or passage that ran
+ * a little past the end of its audio stops there. Throws RenderRefused when they cannot be rendered.
  */
-export async function renderFile(input: string, output: string, cuts: readonly Cut[], format: ExportFormat, options: RenderOptions = {}): Promise<void> {
+export async function renderFile(input: string, output: string, cuts: readonly Cut[], format: ExportFormat, options: RenderOptions = {}): Promise<readonly Replacement[]> {
   const tools = options.tools ?? defaultTools;
   const { sampleRate, channels: sourceChannels } = await probe(input, tools);
   const channels = Math.min(sourceChannels, 2);
-  const placed = placeInserts(cuts, options.inserts ?? [], sampleRate);
+  const takes = options.replacements?.length ? await prepareTakes(input, cuts, format, sampleRate, channels, options, tools) : undefined;
+  const placed = takes?.pauses ?? placeInserts(cuts, options.inserts ?? [], sampleRate);
   const fade = Math.floor(Math.round((options.fadeSeconds ?? FADE_SECONDS) * sampleRate) / 2);
   const wantTone = !!options.roomTone && placed.length > 0;
 
@@ -466,10 +662,13 @@ export async function renderFile(input: string, output: string, cuts: readonly C
   const run = async (sinkArgs: string[], what: string, tone?: Float32Array, finder?: ToneFinder): Promise<string> => {
     const decoder = spawn(tools.ffmpeg, ffmpegArgs(input, output, format, sampleRate, channels).decode, { stdio: ["ignore", "pipe", "pipe"] });
     const sink = spawn(tools.ffmpeg, sinkArgs, { stdio: ["pipe", "ignore", "pipe"] });
-    const stages: Transform[] = [
+    let written = 0;
+    const stages = [
       ...(finder ? [tapStream((samples) => finder.push(samples))] : []),
-      cutStream(new Cutter(cuts, sampleRate, channels, options.fadeSeconds), channels),
+      cutStream(new Cutter(takes?.cuts ?? cuts, sampleRate, channels, options.fadeSeconds, takes?.filled), channels),
+      ...(takes ? [takeStream(takes.takes, channels, fade)] : []),
       ...(placed.length ? [cutStream(new Inserter(placed, channels, fade, tone), channels)] : []),
+      ...(takes ? [tapStream((samples) => { written += samples.length / channels; })] : []),
     ];
     try {
       const [, stderr] = await Promise.all([
@@ -477,6 +676,8 @@ export async function renderFile(input: string, output: string, cuts: readonly C
         finished(sink, what),
         pipeline([decoder.stdout!, ...stages, sink.stdin!]),
       ]);
+      // Captions are timed by the plan, so a file of any other length must not go out.
+      if (takes && written !== takes.frames) throw new Error(`${what} got ${written} frames where ${takes.frames} were planned.`);
       return stderr;
     } catch (error) {
       decoder.kill("SIGKILL");
@@ -500,4 +701,5 @@ export async function renderFile(input: string, output: string, cuts: readonly C
     }
   }
   await run(ffmpegArgs(input, output, format, sampleRate, channels, gain).encode, "Encoding", tone);
+  return takes?.rendered ?? [];
 }

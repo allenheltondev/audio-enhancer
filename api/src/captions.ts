@@ -2,8 +2,11 @@
 //
 // Words the edit removed are dropped (the same rule the editor uses to show them as deleted), and the
 // rest are timed on the edited timeline, which is what the exported audio plays (added pauses included).
+//
+// The words of a passage a take replaces stay, spread over the take in proportion: nothing transcribes takes, and a
+// take usually reads the same words again. What follows moves by however much longer or shorter the take is.
 
-import { activeInserts, deletedFromCuts, toEditedTime, type Cut, type Insert } from "./edits.js";
+import { activeInserts, deletedFromCuts, toEditedTime, toReplacedTime, type Cut, type Insert, type Replacement } from "./edits.js";
 import type { Word } from "./transcript.js";
 
 const MAX_LINE = 42;
@@ -32,8 +35,18 @@ export function wrap(texts: readonly string[]): string[] | undefined {
 
 const endsSentence = (text: string) => /[.?!…]["'”’)\]]*$/.test(text);
 
+/** Replaced passages with the part of a take that plays there, in order, as renderFile returns them. */
+type Replaced = readonly Pick<Replacement, "original" | "trim">[];
+
 /** Groups kept words into cues: a new cue on a speaker change, a long pause, after a sentence, or when one is full. */
-export function cuesFor(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): Cue[] {
+export function cuesFor(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = [], replaced: Replaced = []): Cue[] {
+  if (replaced.length) {
+    // The takes first: with everything moved to where they put it, the rest is an edit like any other.
+    const at = (time: number) => toReplacedTime(replaced, time);
+    return cuesFor(words.map((word) => ({ ...word, start: at(word.start), end: at(word.end) })),
+      cuts.map((cut) => ({ start: at(cut.start), end: at(cut.end) })),
+      activeInserts(replaced.map((r) => r.original), inserts).map((insert) => ({ ...insert, at: at(insert.at) })));
+  }
   const deleted = deletedFromCuts(words, cuts);
   const added = activeInserts(cuts, inserts);
   const kept: Timed[] = words.filter((_, i) => !deleted.has(i)).map((word) => ({
@@ -71,8 +84,8 @@ export function srtTime(seconds: number): string {
 }
 
 /** The .srt text, or "" when no words are left after the edit. */
-export function buildSrt(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): string {
-  return cuesFor(words, cuts, inserts)
+export function buildSrt(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = [], replaced: Replaced = []): string {
+  return cuesFor(words, cuts, inserts, replaced)
     .map((cue, i) => `${i + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.lines.join("\n")}\n`)
     .join("\n");
 }

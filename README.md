@@ -127,7 +127,7 @@ be added to rsc-core's catalog (`functions/badges/catalog.json`); until then the
 | `POST /tracks/{trackId}/uploaded` | Called by the web app when the upload to S3 finishes: starts transcription (which proofreading follows) and enhancement by themselves. 409 until the file is in S3. Reading a track whose upload was never reported does the same |
 | `POST /tracks/{trackId}/enhance` | Starts enhancement again (the first run starts by itself); 503 when the enhancement service cannot be reached |
 | `POST /tracks/{trackId}/transcribe` | Starts an Amazon Transcribe job (en-US, 2 speakers) again (the first starts by itself); 202, 409 before the upload exists, or 503 when Transcribe refuses the job |
-| `GET /tracks/{trackId}` | Status (`UPLOADING`, `UPLOADED`, `ENHANCING`, `ENHANCED`, `FAILED`, with `enhanceError` when enhancement could not be started), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts`, `inserts` and download links |
+| `GET /tracks/{trackId}` | Status (`UPLOADING`, `UPLOADED`, `ENHANCING`, `ENHANCED`, `FAILED`, with `enhanceError` when enhancement could not be started), `transcriptStatus` (`NONE`, `TRANSCRIBING`, `READY`, `FAILED`), `cuts`, `inserts`, `replacements` and `takes` (below) and download links |
 | `PUT /tracks/{trackId}/edits` with `{"cuts": [{"start", "end"}], "inserts"?: [{"at", "duration"}]}` | Saves the edits: the cut list (seconds of the original audio; sorted, non-overlapping, at most 5000) and the added pauses (sorted by `at`, one per point, 0.1 to 5 s each, at most 1000; missing means none); returns the track |
 | `GET /tracks/{trackId}/offscript` | For a READY transcript with a linked post: `{offScript: {transcriptRevision, contentId, wordCount, words: [n, ...]}}`, the indices of the words that do not follow the post (below). 409 without a transcript, a linked post or its stored text |
 | `POST /tracks/{trackId}/export` with `{"format": "mp3" \| "wav", "source"?: "enhanced" \| "raw"}` | Renders the saved edits to a file, with captions when there is a transcript; 202. `source` defaults to enhanced once the track is ENHANCED; 409 before the upload exists or for enhanced audio that does not. While one is running, returns it instead of starting another |
@@ -168,17 +168,34 @@ which words are deleted and which pauses are shortened from them:
   deleted. Restoring such a word takes its own span out of the cut, so the word plays and the rest stays cut.
   When proofreading rewrites the words, timeline cuts keep their times.
 
+`replacements` (absent or `[]` when none) are passages of the original audio that a take, a new recording of
+the passage, plays in place of (punch and roll): `{id, takeId?, original: {start, end}, trim: {start, end},
+gainDb?, fadeInSeconds?, fadeOutSeconds?}`. `original` is in seconds of the original audio; `trim`, the part of
+the take that plays, is in seconds of the take. They need not be equally long: what follows moves. `takes` are
+the takes there are, selected or not: `{takeId, duration?, enhanced}`. A replaced passage may touch a cut or
+another passage but not overlap it. An insert strictly inside it is ignored, as inside a cut; one at its edge
+plays before or after the take.
+
 `export` (absent until the first one) is `{status: RUNNING | READY | FAILED, format, source, startedAt,
-cutsDigest, audioUrl?, captionsUrl?}`. A worker Lambda with ffmpeg removes the cuts (with a 10 ms
+cutsDigest, error?, audioUrl?, captionsUrl?}`. A worker Lambda with ffmpeg removes the cuts (with a 10 ms
 crossfade at each join, so the result is exactly as long as the cuts imply), inserts digital silence of
 each added pause's length at its place (fading the audio out and in over 5 ms either side, inside the audio,
 so the length stays exact: the original, minus the cuts, plus the inserts) and writes an MP3 (128k
 mono / 192k stereo) or 24-bit WAV at the source's sample rate, and an `.srt` of the kept words timed to
 the edited audio (added pauses shift the captions after them). Poll until `READY` for the download links.
-It renders the edits saved when it starts: compare `cutsDigest` (a fingerprint of the cuts and inserts;
-with no inserts it is the cut list's alone, so older exports still compare) with the current edits to tell
-whether it is out of date. One still `RUNNING`
-after 20 minutes is reported as `FAILED`.
+It renders the edits saved when it starts: compare `cutsDigest` (a fingerprint of the cuts, inserts and
+replacements, each of those with its selected take, trim, level and fades; with only cuts it is the cut list's
+alone, so older exports still compare) with the current edits to tell whether it is out of date. One still
+`RUNNING` after 20 minutes is reported as `FAILED`.
+
+In place of a replaced passage the export plays the `trim` of its selected take, at its `gainDb` and with its
+fades, from the same version (enhanced or original) as the rest of the file. Both sides of the join fade over at
+least 5 ms, inside the audio, so the length stays exact here too. The captions keep the passage's words, spread
+over the take, because takes are not transcribed. `planReplacementRender` (`api/src/render-plan.ts`) works out
+what plays where, to the sample, and the web app asks the same code whether an export can work before it starts
+one. When it cannot, because a take has no audio in that version or not the part chosen, or a cut overlaps the
+passage, the export is `FAILED` and `error` says which passage and why. It never goes out with the old passage
+in it.
 
 ## Proofreading
 
@@ -340,9 +357,10 @@ record button, the time, a level meter and the microphone as a chip; after a tak
 (the browser's echo cancellation, noise suppression and automatic gain are off) and the take is a 16-bit
 mono WAV, saved to IndexedDB every few seconds so a closed tab does not lose it; the recordings page
 offers an unfinished take for upload.
-Export renders the edits to an MP3 or WAV with captions. The file is leveled to a standard loudness
-(-16 LUFS for stereo, -19 for mono, which plays equally loud): one fixed gain from a measuring pass,
-with a peak limiter at -1.5 dBFS behind it and no compression. Added pauses are filled with the
+Export renders the edits to an MP3 or WAV with captions. If a replaced passage stands in the way (its take has
+no enhanced audio, say, or a new cut overlaps it), the export panel says so before you start. The file is
+leveled to a standard loudness (-16 LUFS for stereo, -19 for mono, which plays equally loud): one fixed gain
+from a measuring pass, with a peak limiter at -1.5 dBFS behind it and no compression. Added pauses are filled with the
 recording's own room tone (its quietest half second, looped) in place of digital silence; the player's
 preview of an added pause is still silent. It is built on the shared Ready, Set, Cloud
 design system and sign-in, [`@readysetcloud/ui`](https://www.npmjs.com/package/@readysetcloud/ui).

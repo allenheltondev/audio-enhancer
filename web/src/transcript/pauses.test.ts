@@ -142,4 +142,9 @@ describe("editsDigest", () => {
     expect(a).not.toBe(editsDigest(cuts, [{ at: 3.1, duration: 0.5 }]));
     expect(a).toBe(editsDigest([{ start: 1, end: 2 }], [{ at: 3, duration: 0.5 }]));
   });
+  it("matches the API's copy for replacements", () => {
+    // The same literal is asserted in api/test/captions.test.ts.
+    const cuts = [{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }];
+    expect(editsDigest(cuts, [], [{ id: "r1", takeId: "t1", original: { start: 5, end: 6.5 }, trim: { start: 0.25, end: 2 }, gainDb: -3, fadeInSeconds: 0.05 }])).toBe("a59a0442");
+  });
 });

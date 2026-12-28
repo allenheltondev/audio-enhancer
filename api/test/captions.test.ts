@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildSrt, cuesFor, srtTime, wrap } from "../src/captions.js";
-import { activeInserts, cutsDigest, deletedFromCuts, editsDigest, toEditedTime } from "../src/edits.js";
+import { activeInserts, cutsDigest, deletedFromCuts, editsDigest, toEditedTime, toReplacedTime, type Replacement } from "../src/edits.js";
 import type { Word } from "../src/transcript.js";
 
 const w = (text: string, start: number, end: number, speaker = "spk_0"): Word => ({ text, start, end, confidence: 1, speaker });
@@ -31,6 +31,48 @@ test("edits: inserts in the copies of the web app's rules: time shift, dropped i
   assert.equal(editsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }], []), "d397fd06", "no inserts: the cut digest");
   assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), cutsDigest(cuts));
   assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), editsDigest(cuts, [{ at: 3, duration: 0.6 }]));
+});
+
+test("edits: the digest covers everything about a replacement that is heard, and is unchanged without any", () => {
+  const cuts = [{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }];
+  const r: Replacement = { id: "r1", takeId: "t1", original: { start: 5, end: 6.5 }, trim: { start: 0.25, end: 2 }, gainDb: -3, fadeInSeconds: 0.05 };
+  // The same literals are asserted in web/src/transcript/pauses.test.ts, so the two digests cannot drift apart.
+  assert.equal(editsDigest(cuts, [], [r]), "a59a0442");
+  assert.equal(editsDigest(cuts, [], []), "d397fd06", "recordings from before punch and roll keep the digest their exports have");
+  const changed: Replacement[] = [
+    r, { ...r, id: "r2" }, { ...r, takeId: "t2" }, { ...r, takeId: undefined }, { ...r, original: { start: 5, end: 6.6 } }, { ...r, original: { start: 4.9, end: 6.5 } },
+    { ...r, trim: { start: 0.2, end: 2 } }, { ...r, trim: { start: 0.25, end: 1.9 } }, { ...r, gainDb: 0 }, { ...r, fadeInSeconds: 0.1 }, { ...r, fadeOutSeconds: 0.05 },
+  ];
+  assert.equal(new Set(changed.map((one) => editsDigest(cuts, [], [one]))).size, changed.length);
+  // What makes no difference to the file makes none here: a level or fade of 0 spelled out, the order they are kept in.
+  assert.equal(editsDigest(cuts, [], [{ ...r, fadeOutSeconds: 0 }]), editsDigest(cuts, [], [r]));
+  const later = { ...r, id: "r2", original: { start: 8, end: 9 } };
+  assert.equal(editsDigest(cuts, [], [later, r]), editsDigest(cuts, [], [r, later]));
+});
+
+test("edits: replaced time runs at the take's pace inside a passage and moves everything after it", () => {
+  const replaced = [{ original: { start: 6, end: 7 }, trim: { start: 0, end: 0.5 } }, { original: { start: 2, end: 4 }, trim: { start: 1, end: 6 } }]; // in any order
+  for (const [time, expected] of [[0, 0], [2, 2], [3, 4.5], [4, 7], [5, 8], [6, 9], [6.5, 9.25], [7, 9.5], [10, 12.5]] as const) {
+    assert.ok(Math.abs(toReplacedTime(replaced, time) - expected) < 1e-9, `${time} -> ${toReplacedTime(replaced, time)}, expected ${expected}`);
+  }
+  assert.equal(toReplacedTime([], 3.21), 3.21);
+});
+
+test("srt: captions after a replaced passage move with the take, its own words spread over it, and cuts and pauses still count", () => {
+  const words = [w("One.", 0.5, 0.9), w("Two", 2, 2.4), w("three.", 2.6, 3), w("Four.", 4, 4.5), w("Five.", 6, 6.5)];
+  const replaced = [{ original: { start: 2, end: 3 }, trim: { start: 0.5, end: 3.5 } }]; // 1 s becomes 3 s
+  assert.equal(buildSrt(words, [], [], replaced), [
+    "1", "00:00:00,500 --> 00:00:01,200", "One.", "",
+    "2", "00:00:02,000 --> 00:00:05,000", "Two three.", "",
+    "3", "00:00:06,000 --> 00:00:06,700", "Four.", "",
+    "4", "00:00:08,000 --> 00:00:08,700", "Five.", "",
+  ].join("\n"));
+  // "Four." cut with the pause after it, and a pause before "Five."; one inside the passage has nowhere to play.
+  const edited = cuesFor(words, [{ start: 4, end: 6 }], [{ at: 2.5, duration: 4 }, { at: 6, duration: 0.5 }], replaced);
+  assert.deepEqual(edited.map((cue) => [cue.lines[0], cue.start]), [["One.", 0.5], ["Two three.", 2], ["Five.", 6.5]]);
+  // Pauses at the passage's edges play before and after the take.
+  const edges = cuesFor(words, [], [{ at: 2, duration: 0.25 }, { at: 3, duration: 0.25 }], replaced);
+  assert.deepEqual(edges.map((cue) => cue.start), [0.5, 2.25, 6.5, 8.5]);
 });
 
 test("srt: added pauses shift the captions after them; one inside deleted words does not", () => {

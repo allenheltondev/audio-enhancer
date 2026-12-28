@@ -3,14 +3,18 @@
 // order of what was kept can be checked from the output itself.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { Track, TrackExport } from "../src/app.js";
-import { toEditedTime, cutsDigest, editsDigest, type Cut, type Insert } from "../src/edits.js";
+import { toEditedTime, cutsDigest, editsDigest, type Cut, type Insert, type Replacement } from "../src/edits.js";
 import { runExport, type WorkerDeps } from "../src/exporter.js";
-import { Cutter, Inserter, ToneFinder, ffmpegArgs, levelGain, loopTone, measuredLoudness, placeInserts, renderFile, targetLoudness } from "../src/render.js";
+import {
+  Cutter, Inserter, RenderRefused, Splicer, ToneFinder, divide, ffmpegArgs, levelGain, loopTone, measuredLoudness, placeInserts, renderFile, targetLoudness,
+  type Splice,
+} from "../src/render.js";
+import { planReplacementRender, type PlannedReplacement, type RenderPlan, type RenderSegment } from "../src/renderPlan.js";
 
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
 const dir = mkdtempSync(join(tmpdir(), "render-test-"));
@@ -118,6 +122,110 @@ test("inserter: silence of exactly the requested length at the place, in any chu
   assert.ok(faded[15 * 2]! < 11, "the first frame after it fades in");
   assert.equal(faded[0], 1);
   assert.equal(faded[24 * 2], 20);
+});
+
+// ---- Splicer on arrays ----
+
+/** A splice that plays `take` (interleaved) for `replaced` frames from `at`, with no gain or fades and nothing either side unless given. */
+const splice = (at: number, replaced: number, take: number[], rest: Partial<Splice> = {}, channels = 1): Splice => ({
+  at, replaced, frames: take.length / channels, read: (from, frames) => Float32Array.from(take.slice(from * channels, (from + frames) * channels)),
+  gain: 1, fadeIn: 0, fadeOut: 0, follows: false, leads: false, ...rest,
+});
+function spliceAll(splicer: Splicer, input: Float32Array, chunk: number, channels = 1): Float32Array {
+  const parts: Float32Array[] = [];
+  // Copied as they come: what push() passes through is a view of its input.
+  for (let i = 0; i < input.length; i += chunk * channels) for (const part of splicer.push(input.subarray(i, i + chunk * channels))) parts.push(part.slice());
+  for (const part of splicer.end()) parts.push(part.slice());
+  return Float32Array.from(parts.flatMap((part) => [...part]));
+}
+
+test("splicer: takes play in place of exactly the frames they replace, whatever their length, in any chunk size", () => {
+  const input = ramp(12);
+  const cases: [string, Splice[], number[]][] = [
+    ["none", [], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+    ["longer", [splice(3, 2, [90, 91, 92])], [0, 1, 2, 90, 91, 92, 5, 6, 7, 8, 9, 10, 11]],
+    ["shorter", [splice(3, 6, [90])], [0, 1, 2, 90, 9, 10, 11]],
+    ["at the start and at the end", [splice(0, 2, [90, 91, 92]), splice(10, 2, [80])], [90, 91, 92, 2, 3, 4, 5, 6, 7, 8, 9, 80]],
+    ["one after the other", [splice(2, 3, [90, 91]), splice(5, 5, [80])], [0, 1, 90, 91, 80, 10, 11]],
+    ["everything", [splice(0, 12, [90, 91])], [90, 91]],
+    ["past the end", [splice(9, 9, [90, 91])], [0, 1, 2, 3, 4, 5, 6, 7, 8, 90, 91]],
+  ];
+  for (const [name, splices, expected] of cases) {
+    for (const chunk of [1, 5, 12]) assert.deepEqual([...spliceAll(new Splicer(splices, 1, 0), input, chunk)], expected, `${name}, chunk ${chunk}`);
+  }
+  const stereo = spliceAll(new Splicer([splice(1, 1, [90, 91, 92, 93], {}, 2)], 2, 0), ramp(3, 2), 2, 2);
+  assert.deepEqual([...stereo].map((x) => Math.round(x * 10) / 10), [0, 0.1, 90, 91, 92, 93, 2, 2.1], "channels stay interleaved");
+});
+
+test("splicer: a take longer than a block comes out whole, in blocks", () => {
+  const take = Array.from({ length: 150_000 }, (_, i) => (i % 1000) / 1000);
+  const blocks = [...new Splicer([splice(1, 1, take)], 1, 0).push(ramp(3))];
+  assert.ok(blocks.length > 3 && blocks.every((block) => block.length <= 1 << 16), "never the whole take at once");
+  const out = blocks.flatMap((block) => [...block]);
+  assert.equal(out.length, 150_002);
+  for (const i of [0, 65_535, 65_536, 149_999]) assert.ok(Math.abs(out[1 + i]! - take[i]!) < 1e-6, `frame ${i}`);
+});
+
+test("splicer: gain and fades shape the take, and each join with the recording is an equal-power crossfade", () => {
+  // The recording is 1 up to what is replaced, 0.5 in it and 2 after it; the take is 1 throughout, at a gain of 3.
+  const input = Float32Array.from({ length: 60 }, (_, i) => (i < 20 ? 1 : i < 40 ? 0.5 : 2));
+  const up = (k: number, n: number) => Math.sin((Math.PI / 2) * (k + 0.5) / n);
+  const down = (k: number, n: number) => Math.cos((Math.PI / 2) * (k + 0.5) / n);
+  const take = Array<number>(30).fill(1);
+  const close = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-6, `${what}: ${a}, expected ${b}`);
+
+  const joined = spliceAll(new Splicer([splice(20, 20, take, { gain: 3, fadeIn: 10, follows: true, leads: true })], 1, 4), input, 7);
+  assert.equal(joined.length, 70);
+  assert.deepEqual([...joined.subarray(0, 20)], Array(20).fill(1), "the recording before it is untouched");
+  assert.deepEqual([...joined.subarray(50)], Array(20).fill(2), "and after it");
+  for (let k = 0; k < 10; k++) close(joined[20 + k]!, 3 * up(k, 10) + (k < 4 ? 0.5 * down(k, 4) : 0), `fade in, frame ${k}`);
+  for (let k = 10; k < 26; k++) close(joined[20 + k]!, 3, `full level, frame ${k}`);
+  for (let k = 0; k < 4; k++) close(joined[49 - k]!, 3 * up(k, 4) + 0.5 * down(k, 4), `join out, ${k} from the end`);
+
+  // With no recording either side (a pause, another take, the end of the file) what was replaced is never heard.
+  const alone = spliceAll(new Splicer([splice(20, 20, take)], 1, 4), input, 7);
+  for (let k = 0; k < 4; k++) {
+    close(alone[20 + k]!, up(k, 4), `alone, frame ${k}`);
+    close(alone[49 - k]!, up(k, 4), `alone, ${k} from the end`);
+  }
+});
+
+test("takes: for random edits, the three stages together put out what the plan says, frame by frame", () => {
+  const rate = 1000;
+  let seed = 35;
+  const random = (below: number) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor((seed / 2 ** 32) * below); };
+  const range = (start: number, end: number): Cut => ({ start: start / rate, end: end / rate });
+  let took = 0;
+  for (let round = 0; round < 300; round++) {
+    // The recording is divided at random points; some of the parts are cut, and takes play in place of others.
+    const length = 20 + random(80);
+    const points = [...new Set([0, length, ...Array.from({ length: random(9) }, () => random(length))])].sort((a, b) => a - b);
+    const cuts: Cut[] = [];
+    const replacements: PlannedReplacement[] = [];
+    for (const [i, from] of points.slice(0, -1).entries()) {
+      const what = random(3);
+      const start = random(9);
+      if (what === 1) cuts.push(range(from, points[i + 1]!));
+      if (what === 2) replacements.push({ id: `r${i}`, takeId: String(i), takeDurationSeconds: 1, original: range(from, points[i + 1]!), trim: range(start, start + 1 + random(40)) });
+    }
+    const inserts = Array.from({ length: random(5) }, () => ({ at: points[random(points.length)]! / rate, duration: (1 + random(9)) / rate }));
+    const plan = planReplacementRender({ durationSeconds: length / rate, sampleRate: rate, format: "wav", source: "raw", cuts, inserts, replacements });
+    assert.ok(plan.ok);
+
+    // Each frame says where it is from: 1, 2, 3... in the recording, -1001, -1002... in take 1, and 0 in silence.
+    const inTake = (takeId: string, frame: number) => -(Number(takeId) * 1000 + frame + 1);
+    const stages = divide(plan, replacements.map((r) => Math.round(r.original.end * rate)), length, rate,
+      (takeId, from, frames) => Float32Array.from({ length: frames }, (_, k) => inTake(takeId, from + k)));
+    const cut = cutAll(new Cutter(stages.cuts, rate, 1, 0), Float32Array.from({ length }, (_, i) => i + 1), 7);
+    const out = spliceAll(new Splicer(stages.splices, 1, 0), cutAll(new Inserter(stages.placed, 1, 0), cut, 5), 3);
+    const expected = plan.segments.flatMap((s) => Array.from({ length: s.outputEndFrame - s.outputStartFrame }, (_, k) => {
+      const frame = Math.round(s.sourceStartSeconds * rate) + k;
+      return s.kind === "silence" ? 0 : s.kind === "take" ? inTake(s.takeId!, frame) : frame + 1;
+    }));
+    assert.deepEqual([...out], expected, `round ${round}`);
+    took += replacements.length;
+  }
+  assert.ok(took > 300, `${took} takes`);
 });
 
 test("render: ffmpeg decodes to raw float PCM on a pipe and encodes from one", () => {
@@ -275,6 +383,202 @@ ffmpegTest("render: one shortened pause and one added pause give the expected le
   const inside = join(dir, "pauses-inside.wav");
   await renderFile(input, inside, cuts, "wav", { inserts: [{ at: 2, duration: 1 }] });
   assert.ok(Math.abs(decode(inside, 1).length / rate - 3) <= 2 / rate);
+});
+
+// ---- Takes ----
+
+/** Checks every stretch of a decoded file against the plan it was rendered from: what plays there, and nowhere else. */
+function assertPlan(samples: Float32Array, rate: number, channels: number, { segments }: RenderPlan, takes: Record<string, number>) {
+  for (const segment of segments) {
+    const { kind, outputStartSeconds: start, outputEndSeconds: end } = segment;
+    const what = `${kind} at ${start.toFixed(3)}-${end.toFixed(3)}s`;
+    if (kind === "silence") {
+      const middle = samples.subarray(Math.round((start + 0.03) * rate) * channels, Math.round((end - 0.03) * rate) * channels);
+      assert.ok(middle.length > 0 && middle.every((x) => Math.abs(x) < 0.001), `${what} is silent`);
+      continue;
+    }
+    // Windows of 0.1 s, clear of the ends of the stretch and of where the recording's tone changes.
+    let checked = 0;
+    for (let at = start + 0.03; at + 0.13 <= end; at += 0.05) {
+      const from = segment.sourceStartSeconds + at - start;
+      if (kind === "source" && Math.floor(from - 0.02) !== Math.floor(from + 0.12)) continue;
+      const tone: number = kind === "take" ? takes[segment.takeId!]! : freqs[Math.floor(from)]!;
+      for (let c = 0; c < channels; c++) {
+        const want: number = tone * (c === 1 && kind === "source" ? 1.5 : 1); // the takes are mono: the same on both sides
+        const heard = frequency(samples, rate, channels, c, at);
+        assert.ok(Math.abs(heard - want) <= want * 0.06 + 10, `${what}, channel ${c} at ${at.toFixed(3)}s: ${heard} Hz, expected ${want} Hz`);
+      }
+      checked++;
+    }
+    assert.ok(checked > 0, `${what} was checked`);
+  }
+}
+
+for (const { format, rate, channels } of [
+  { format: "wav", rate: 44100, channels: 1 }, { format: "wav", rate: 48000, channels: 2 },
+  { format: "mp3", rate: 44100, channels: 1 }, { format: "mp3", rate: 48000, channels: 2 },
+] as const) {
+  ffmpegTest(`takes: ${format}, ${channels} channel(s) at ${rate} Hz: every stretch of the decoded file is what the plan says, where it says`, async () => {
+    const input = join(dir, `takes-in-${rate}-${channels}.wav`);
+    writeTones(input, freqs, rate, channels);
+    // The recorder's takes are mono and at the microphone's rate, whatever the recording is.
+    const long = join(dir, `take-long-${rate}-${channels}.wav`);
+    const short = join(dir, `take-short-${rate}-${channels}.wav`);
+    writeTones(long, [900, 900, 900], 48000, 1);
+    writeTones(short, [1100], 32000, 1);
+    const cuts = [{ start: 0.2123, end: 0.5377 }, { start: 4.1, end: 4.4447 }];
+    const inserts: Insert[] = [{ at: 2.75, duration: 0.6 }, { at: 1.5, duration: 9 }, { at: 5.2, duration: 0.3 }];
+    const replacements = [
+      // Out of order, as they may be saved: one shorter than what it replaces, right before a cut; one longer, right before a pause.
+      { id: "b", takeId: "short", file: short, original: { start: 3.3333, end: 4.1 }, trim: { start: 0.25, end: 0.7001 }, gainDb: 3, fadeOutSeconds: 0.02 },
+      { id: "a", takeId: "long", file: long, original: { start: 1.2061, end: 2.75 }, trim: { start: 0.1, end: 2.6543 }, gainDb: -6, fadeInSeconds: 0.03 },
+    ];
+    const output = join(dir, `takes-out-${rate}-${channels}.${format}`);
+    const plan = (await renderFile(input, output, cuts, format, { inserts, replacements }))!;
+
+    assert.deepEqual(plan.segments.map((s) => s.takeId ?? s.kind), ["source", "source", "long", "silence", "source", "short", "source", "silence", "source"]);
+    const samples = decode(output, channels);
+    const seconds = samples.length / channels / rate;
+    const expected = 6 - 0.3254 - 0.3447 - 1.5439 - 0.7667 + 2.5543 + 0.4501 + 0.9;
+    assert.ok(Math.abs(plan.outputDurationSeconds - expected) < 0.0001, `planned ${plan.outputDurationSeconds}s, expected ${expected}s`);
+    assert.ok(Math.abs(seconds - plan.outputDurationSeconds) <= plan.durationToleranceSeconds, `${seconds}s, planned ${plan.outputDurationSeconds}s`);
+    if (format === "wav") assert.equal(samples.length / channels, plan.outputFrames, "a WAV is the plan to the sample");
+    assertPlan(samples, rate, channels, plan, { long: 900, short: 1100 });
+
+    // Each take at its own gain next to the recording, whose tones are as loud (LAME lowers all of an MP3 a little). A
+    // mono take is no quieter in a stereo recording.
+    const levelOf = ({ outputStartSeconds: from, outputEndSeconds: to }: RenderSegment) =>
+      20 * Math.log10(rms(samples.subarray(Math.round((from + 0.05) * rate) * channels, Math.round((to - 0.05) * rate) * channels)));
+    const recording = levelOf(plan.segments.find((s) => s.kind === "source" && s.outputEndSeconds - s.outputStartSeconds > 0.3)!);
+    for (const [id, gainDb] of [["long", -6], ["short", 3]] as const) {
+      const level = levelOf(plan.segments.find((s) => s.takeId === id)!) - recording;
+      assert.ok(Math.abs(level - gainDb) < 0.2, `${id} plays at ${level.toFixed(2)} dB, expected ${gainDb} dB`);
+    }
+    if (format === "wav") assert.ok(maxStep(samples, channels) < 0.12, `no clicks at the joins (${maxStep(samples, channels)})`);
+  });
+}
+
+ffmpegTest("takes: with the fades off, every sample in the file is the very one the edits ask for", async () => {
+  const rate = 44100;
+  const random = noise(23);
+  /** Noise, so that no sample can pass for another, written as 24-bit PCM. */
+  const write = (path: string, seconds: number) => {
+    const samples = Float32Array.from({ length: Math.round(seconds * rate) }, () => Math.round(random() * 2 ** 22) / 2 ** 23);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "f32le", "-ar", String(rate), "-ac", "1", "-i", "pipe:0", "-c:a", "pcm_s24le", path],
+      { input: Buffer.from(samples.buffer) });
+    return samples;
+  };
+  const [input, first, last, output] = ["in", "first", "last", "out"].map((name) => join(dir, `exact-${name}.wav`)) as [string, string, string, string];
+  const recording = write(input, 7.0317);
+  const takes = { first: write(first, 3.1), last: write(last, 1) };
+  const part = (samples: Float32Array, from: number, to: number) => [...samples.subarray(Math.round(from * rate), Math.round(to * rate))];
+
+  const plan = (await renderFile(input, output, [{ start: 5.0009, end: 5.5 }], "wav", {
+    fadeSeconds: 0, inserts: [{ at: 4.0017, duration: 0.25 }],
+    replacements: [
+      { id: "1", takeId: "first", file: first, original: { start: 1.2345, end: 2.5678 }, trim: { start: 0.5005, end: 2.7111 } },
+      { id: "2", takeId: "last", file: last, original: { start: 6.0123, end: 7.0317 }, trim: { start: 0.0333, end: 0.9 } },
+    ],
+  }))!;
+  const expected = [
+    ...part(recording, 0, 1.2345), ...part(takes.first, 0.5005, 2.7111), ...part(recording, 2.5678, 4.0017), ...Array<number>(Math.round(0.25 * rate)).fill(0),
+    ...part(recording, 4.0017, 5.0009), ...part(recording, 5.5, 6.0123), ...part(takes.last, 0.0333, 0.9),
+  ];
+  const samples = decode(output, 1);
+  assert.deepEqual([samples.length, plan.outputFrames], [expected.length, expected.length]);
+  assert.equal(expected.findIndex((sample, i) => Math.abs(sample - samples[i]!) > 1e-6), -1, "the first sample that differs");
+});
+
+ffmpegTest("takes: they can start and end the recording, meet each other, and replace all of it", async () => {
+  const rate = 44100;
+  const input = join(dir, "takes-ends.flac");
+  writeTones(input, freqs, rate, 1, "flac");
+  const [a, b] = [join(dir, "take-a.wav"), join(dir, "take-b.wav")];
+  writeTones(a, [900, 900], rate, 1);
+  writeTones(b, [1100, 1100], rate, 1);
+  const whole = { start: 0, end: 2 };
+  for (const [name, replacements, order, seconds] of [
+    ["start", [{ id: "1", takeId: "a", file: a, original: { start: 0, end: 0.5 }, trim: whole }], ["a", "source"], 7.5],
+    ["end", [{ id: "1", takeId: "a", file: a, original: { start: 5.5, end: 6 }, trim: whole }], ["source", "a"], 7.5],
+    ["meeting", [
+      { id: "1", takeId: "a", file: a, original: { start: 1, end: 2 }, trim: whole },
+      { id: "2", takeId: "b", file: b, original: { start: 2, end: 5 }, trim: whole },
+    ], ["source", "a", "b", "source"], 6],
+    ["the same take twice", [
+      { id: "1", takeId: "a", file: a, original: { start: 1, end: 2 }, trim: { start: 0, end: 1 } },
+      { id: "2", takeId: "a", file: a, original: { start: 4, end: 5 }, trim: { start: 1, end: 2 } },
+    ], ["source", "a", "source", "a", "source"], 6],
+    ["all of it", [{ id: "1", takeId: "a", file: a, original: { start: 0, end: 6 }, trim: whole }], ["a"], 2],
+  ] as const) {
+    const output = join(dir, "takes-ends.wav");
+    const plan = (await renderFile(input, output, [], "wav", { replacements }))!;
+    assert.deepEqual(plan.segments.map((s) => s.takeId ?? s.kind), order, name);
+    const samples = decode(output, 1);
+    assert.equal(samples.length, seconds * rate, name);
+    assertPlan(samples, rate, 1, plan, { a: 900, b: 1100 });
+    assert.ok(maxStep(samples, 1) < 0.12, `${name}: no clicks (${maxStep(samples, 1)})`);
+  }
+});
+
+ffmpegTest("takes: a range to the end of a compressed file is good, though the file claims to last longer than it does", async () => {
+  const [input, take] = [join(dir, "claims-in.mp3"), join(dir, "claims-take.mp3")];
+  for (const [path, tones] of [[input, freqs], [take, [900, 900]]] as const) {
+    writeTones(`${path}.wav`, [...tones], 44100, 1);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-i", `${path}.wav`, "-c:a", "libmp3lame", "-b:a", "128k", path]);
+  }
+  const claimed = (path: string) => Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path]).toString());
+  assert.ok(claimed(input) > 6.01 && claimed(take) > 2.01, "what a browser would call their lengths");
+  const output = join(dir, "claims-out.wav");
+  const plan = (await renderFile(input, output, [], "wav", {
+    replacements: [{ id: "1", takeId: "a", file: take, original: { start: 4, end: claimed(input) }, trim: { start: 0, end: claimed(take) } }],
+  }))!;
+  assert.equal(plan.outputFrames, 6 * 44100, "4 s of the recording and 2 s of the take");
+  assert.equal(decode(output, 1).length, plan.outputFrames);
+});
+
+ffmpegTest("takes: a take turned up does not clip, even in a file that is not leveled", async () => {
+  const [input, take, output] = [join(dir, "loud-in.wav"), join(dir, "loud-take.wav"), join(dir, "loud-out.wav")];
+  writeTones(input, freqs, 44100, 1);
+  writeTones(take, [900, 900], 44100, 1);
+  await renderFile(input, output, [], "wav", { replacements: [{ id: "1", takeId: "a", file: take, original: { start: 1, end: 3 }, trim: { start: 0, end: 2 }, gainDb: 12 }] });
+  const samples = decode(output, 1);
+  assert.equal(samples.length, 6 * 44100);
+  assert.ok(samples.every((x) => Math.abs(x) < 0.9), "held under the ceiling: 12 dB on a tone at 0.5 would be 2");
+});
+
+ffmpegTest("takes: what cannot be rendered is refused with a reason, before anything is written", async () => {
+  const input = join(dir, "refused-in.wav");
+  writeTones(input, freqs, 44100, 1);
+  const take = join(dir, "refused-take.wav");
+  writeTones(take, [900, 900], 44100, 1);
+  const broken = join(dir, "refused-broken.wav");
+  writeFileSync(broken, "not audio");
+  const good = { id: "1", takeId: "a", file: take, original: { start: 2, end: 4 }, trim: { start: 0, end: 2 } };
+  for (const [name, reason, replacements, cuts] of [
+    ["no file", "failed-media", [{ ...good, file: undefined }], []],
+    ["no take selected", "failed-media", [{ ...good, takeId: undefined }], []],
+    ["not audio", "failed-media", [{ ...good, file: broken }], []],
+    ["shorter than its trim", "failed-media", [{ ...good, trim: { start: 0.5, end: 2.5 } }], []],
+    ["two for the same audio", "overlap", [good, { ...good, id: "2", original: { start: 3, end: 5 } }], []],
+    ["a cut in it", "overlap", [good], [{ start: 3.5, end: 4.5 }]],
+    ["past the end", "outside-recording", [{ ...good, original: { start: 5, end: 7 } }], []],
+  ] as const) {
+    const output = join(dir, "refused-out.wav");
+    await assert.rejects(renderFile(input, output, cuts, "wav", { replacements }),
+      (error) => error instanceof RenderRefused && error.reason === reason && error.message.length > 0, name);
+    assert.ok(!existsSync(output), `${name}: no file`);
+  }
+});
+
+ffmpegTest("takes: an edit without any renders the same bytes as if there were no such thing", async () => {
+  const input = join(dir, "none-in.wav");
+  writeTones(input, freqs, 44100, 2);
+  const cuts = [{ start: 0.8123, end: 1.9377 }];
+  const inserts = [{ at: 3.3333, duration: 0.7 }];
+  const [before, now] = [join(dir, "none-before.wav"), join(dir, "none-now.wav")];
+  assert.equal(await renderFile(input, before, cuts, "wav", { inserts, roomTone: true, loudness: targetLoudness }), undefined);
+  assert.equal(await renderFile(input, now, cuts, "wav", { inserts, roomTone: true, loudness: targetLoudness, replacements: [], source: "raw" }), undefined);
+  assert.ok(readFileSync(before).equals(readFileSync(now)));
 });
 
 // ---- Room tone and loudness ----
@@ -518,6 +822,156 @@ ffmpegTest("worker: no ready transcript means no captions; a missing source mean
   assert.equal(await runExport(old.deps, { userId: "u", trackId: "t", exportId: "e1" }, dir), undefined);
   assert.equal(old.finished.length, 0);
 });
+
+/**
+ * A recording of four words, the second replaced by a take that is half a second longer. The recording, the takes and
+ * the enhanced version of each have their own tones, so the export shows which of them it was made from.
+ */
+function takeWorld(source: "raw" | "enhanced", format: "wav" | "mp3", change: Partial<Track> = {}, replacement: Partial<Replacement> = {}, missing: string[] = []) {
+  const files: Record<string, string> = {};
+  for (const [key, tones] of [["raw/u/t/a.flac", [300, 400, 500, 600]], ["enhanced/t.flac", [350, 450, 550, 650]], ["raw/u/t/takes/k1.wav", [1000, 1000]],
+    ["enhanced/k1.flac", [1200, 1200]], ["raw/u/t/takes/k2.wav", [1400, 1400]], ["enhanced/k2.flac", [1600, 1600]]] as const) {
+    const file = join(dir, `take-world-${key.replaceAll("/", "__")}`);
+    if (!existsSync(file)) writeTones(file, [...tones], 44100, 1, key.endsWith(".flac") ? "flac" : "pcm_s16le");
+    if (!missing.includes(key)) files[key] = file;
+  }
+  const words = join(dir, "take-world-words.json");
+  const spoken = [["One.", 0.2, 0.6], ["Two.", 1.2, 1.6], ["Three.", 2.2, 2.6], ["Four.", 3.1, 3.5]] as const;
+  writeFileSync(words, JSON.stringify({ words: spoken.map(([text, start, end]) => ({ text, start, end })) }));
+  const exp: TrackExport = { exportId: "e5", status: "RUNNING", format, source, startedAt: "", audioKey: `exports/u/t/e5.${format}`, cutsDigest: "" };
+  const track: Track = { userId: "u", trackId: "t", filename: "a.flac", contentType: "audio/flac", status: "ENHANCED", rawKey: "raw/u/t/a.flac",
+    enhancedKey: "enhanced/t.flac", createdAt: "", export: exp, transcriptStatus: "READY",
+    replacements: [{ id: "r1", takeId: "k1", original: { start: 1, end: 2 }, trim: { start: 0.25, end: 1.75 }, ...replacement }],
+    takes: ["k1", "k2"].map((takeId) => ({ takeId, rawKey: `raw/u/t/takes/${takeId}.wav`, enhancedKey: `enhanced/${takeId}.flac`, duration: 2 })),
+    ...change };
+  const world = workerWorld(track, { ...files, "transcripts/u/t/words.json": words });
+  return { ...world, track, run: () => runExport(world.deps, { userId: "u", trackId: "t", exportId: "e5" }, dir) };
+}
+
+for (const [source, format, recording, take] of [
+  ["raw", "wav", [300, 500, 600], 1000], ["enhanced", "wav", [350, 550, 650], 1200], ["enhanced", "mp3", [350, 550, 650], 1200],
+] as const) {
+  ffmpegTest(`worker: an export of the ${source} recording as ${format} plays the ${source} take, and captions move with what follows it`, async () => {
+    const { run, finished, path, track } = takeWorld(source, format);
+    assert.equal(await run(), "READY");
+    assert.equal(finished[0]?.cutsDigest, editsDigest([], [], track.replacements));
+    assert.equal(finished[0]?.error, undefined);
+    const samples = decode(path(`exports/u/t/e5.${format}`), 1);
+    const seconds = samples.length / 44100;
+    assert.ok(Math.abs(seconds - 4.5) <= (format === "mp3" ? 0.05 : 1 / 44100), `${seconds}s: 4 s, less the 1 s replaced, plus 1.5 s of the take`);
+    const [one, three, four] = recording;
+    for (const [at, tone] of [[0.5, one], [1.05, take], [1.7, take], [2.35, take], [2.6, three], [3.3, three], [3.7, four], [4.3, four]] as const) {
+      const heard = frequency(samples, 44100, 1, 0, at);
+      assert.ok(Math.abs(heard - tone) <= tone * 0.04, `${heard} Hz at ${at}s, expected ${tone} Hz`);
+    }
+    assert.equal(readFileSync(path("exports/u/t/e5.srt"), "utf8"), "1\n00:00:00,200 --> 00:00:00,900\nOne.\n\n"
+      + "2\n00:00:02,700 --> 00:00:03,400\nThree.\n\n3\n00:00:03,600 --> 00:00:04,300\nFour.\n", "Two. was replaced; the words after it are half a second later");
+  });
+}
+
+ffmpegTest("worker: selecting another take, or changing how it plays, makes a different export", async () => {
+  const digests = new Set<string>();
+  for (const [replacement, tone] of [
+    [{}, 1000], [{ takeId: "k2" }, 1400], [{ takeId: "k2", trim: { start: 0, end: 1.5 } }, 1400], [{ takeId: "k2", gainDb: -3 }, 1400],
+    [{ takeId: "k2", fadeInSeconds: 0.2 }, 1400],
+  ] as const) {
+    const { run, finished, path } = takeWorld("raw", "wav", {}, replacement);
+    assert.equal(await run(), "READY");
+    digests.add(finished[0]!.cutsDigest);
+    const heard = frequency(decode(path("exports/u/t/e5.wav"), 1), 44100, 1, 0, 1.7);
+    assert.ok(Math.abs(heard - tone) <= tone * 0.04, `${JSON.stringify(replacement)}: ${heard} Hz, expected ${tone} Hz`);
+  }
+  assert.equal(digests.size, 5);
+});
+
+ffmpegTest("worker: a take that cannot be played fails the export with the reason, and nothing is stored", async () => {
+  const broken = join(dir, "broken-take.wav");
+  writeFileSync(broken, "not audio");
+  const k1 = { takeId: "k1", rawKey: "raw/u/t/takes/k1.wav", duration: 2 };
+  for (const [name, source, change, replacement, missing, message] of [
+    ["not enhanced", "enhanced", { takes: [k1] }, {}, [], /take for 0:01\.0 to 0:02\.0 has no enhanced audio/],
+    ["its audio is gone", "raw", {}, {}, ["raw/u/t/takes/k1.wav"], /take for 0:01\.0 to 0:02\.0 is missing or cannot be played/],
+    ["not on the track", "raw", { takes: undefined }, {}, [], /missing or cannot be played/],
+    ["none selected", "raw", {}, { takeId: undefined }, [], /missing or cannot be played/],
+    ["not audio", "raw", { takes: [{ ...k1, rawKey: "raw/u/t/takes/broken.wav" }] }, {}, [], /missing or cannot be played/],
+    ["shorter than its trim", "raw", {}, { trim: { start: 1, end: 3 } }, [], /not inside the take, which is 0:02\.0 long/],
+    ["under a cut", "raw", { cuts: [{ start: 1.5, end: 2.5 }] }, {}, [], /cut overlaps/],
+  ] as const) {
+    const { run, finished, path, activities } = takeWorld(source, "wav", change as Partial<Track>, replacement, [...missing]);
+    copyFileSync(broken, path("raw/u/t/takes/broken.wav"));
+    assert.equal(await run(), "FAILED", name);
+    assert.deepEqual(finished.map((result) => result.status), ["FAILED"], name);
+    assert.match(finished[0]!.error!, message, name);
+    assert.ok(!existsSync(path("exports/u/t/e5.wav")) && !existsSync(path("exports/u/t/e5.srt")), `${name}: no file`);
+    assert.deepEqual(activities, [], name);
+  }
+  // A failure that is not about the edits says nothing: trying again may well work.
+  const gone = takeWorld("raw", "wav", {}, {}, ["raw/u/t/a.flac"]);
+  assert.equal(await gone.run(), "FAILED");
+  assert.equal(gone.finished[0]?.error, undefined);
+});
+
+ffmpegTest("worker: a recording from before there were takes exports as it did", async () => {
+  const cuts = [{ start: 1, end: 2 }];
+  for (const change of [{ replacements: undefined, takes: undefined }, { replacements: [], takes: [] }]) {
+    const { run, finished, path } = takeWorld("raw", "wav", { cuts, ...change });
+    assert.equal(await run(), "READY");
+    assert.equal(finished[0]?.cutsDigest, cutsDigest(cuts), "the fingerprint exports made back then have");
+    assert.equal(decode(path("exports/u/t/e5.wav"), 1).length, 3 * 44100);
+    assert.equal(readFileSync(path("exports/u/t/e5.srt"), "utf8"), "1\n00:00:00,200 --> 00:00:00,900\nOne.\n\n"
+      + "2\n00:00:01,200 --> 00:00:01,900\nThree.\n\n3\n00:00:02,100 --> 00:00:02,800\nFour.\n");
+  }
+});
+
+/** Words as bursts of a tone each, over a faint bed of noise: where each one starts can be measured in the audio. */
+function writeWords(path: string, words: { start: number; end: number; tone: number }[], seconds: number, rate: number) {
+  const random = noise(5);
+  const samples = Float32Array.from({ length: seconds * rate }, () => 0.0003 * random());
+  for (const { start, end, tone } of words) {
+    for (let i = Math.round(start * rate); i < end * rate; i++) {
+      const edge = Math.min(1, (i / rate - start) / 0.002, (end - i / rate) / 0.002);
+      samples[i]! += 0.4 * edge * Math.sin((2 * Math.PI * tone * i) / rate);
+    }
+  }
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "f32le", "-ar", String(rate), "-ac", "1", "-i", "pipe:0", "-c:a", "pcm_s24le", path],
+    { input: Buffer.from(samples.buffer) });
+}
+
+for (const format of ["wav", "mp3"] as const) {
+  ffmpegTest(`worker: in the decoded ${format}, every caption starts with its word, around a cut, an added pause and a take`, async () => {
+    const rate = 44100;
+    const words = [["One.", 0.5, 0.9, 400], ["Two.", 1.3, 1.7, 500], ["Three.", 2.6, 3.0, 600], ["Four.", 3.4, 3.8, 700], ["Five.", 4.9, 5.3, 800], ["Six.", 6.1, 6.5, 900]] as const;
+    const audio = join(dir, "aligned-in.wav");
+    writeWords(audio, words.map(([, start, end, tone]) => ({ start, end, tone })), 7, rate);
+    const take = join(dir, "aligned-take.wav");
+    writeWords(take, [{ start: 0.4, end: 2.1, tone: 1500 }], 3, 48000);
+    const transcript = join(dir, "aligned-words.json");
+    writeFileSync(transcript, JSON.stringify({ words: words.map(([text, start, end]) => ({ text, start, end })) }));
+    const { run, path } = takeWorld("raw", format, {
+      cuts: [{ start: 0.1111, end: 0.3777 }, { start: 5.4, end: 5.9 }], inserts: [{ at: 3.4, duration: 0.7 }],
+      takes: [{ takeId: "k1", rawKey: "raw/u/t/takes/aligned.wav" }],
+    }, { original: { start: 1.2, end: 2.3 }, trim: { start: 0.35, end: 2.15 } });
+    copyFileSync(audio, path("raw/u/t/a.flac"));
+    copyFileSync(take, path("raw/u/t/takes/aligned.wav"));
+    copyFileSync(transcript, path("transcripts/u/t/words.json"));
+    assert.equal(await run(), "READY");
+
+    const samples = decode(path(`exports/u/t/e5.${format}`), 1);
+    const cues = [...readFileSync(path("exports/u/t/e5.srt"), "utf8").matchAll(/\d\d:\d\d:(\d\d),(\d{3}) --> .*\n(.*)\n/g)]
+      .map(([, s, ms, text]) => ({ start: Number(s) + Number(ms) / 1000, text }));
+    assert.deepEqual(cues.map((cue) => cue.text), ["One.", "Three.", "Four.", "Five.", "Six."]);
+    // The caption is to the millisecond and the leveling's limiter looks 5 ms ahead; an MP3's frames smear a start a little more.
+    const tolerance = format === "mp3" ? 0.05 : 0.01;
+    for (const { start, text } of cues) {
+      const tone = words.find((word) => word[0] === text)![3];
+      let onset = start - 0.15;
+      while (rms(samples, Math.round(onset * rate), Math.round((onset + 0.002) * rate)) < 0.05 && onset < start + 0.15) onset += 0.001;
+      assert.ok(Math.abs(onset - start) <= tolerance, `${text} is heard at ${onset.toFixed(3)}s and captioned at ${start}s`);
+      const heard = frequency(samples, rate, 1, 0, start + 0.1);
+      assert.ok(Math.abs(heard - tone) <= tone * 0.04, `${text} is ${heard} Hz, expected ${tone} Hz`);
+    }
+  });
+}
 
 ffmpegTest("worker: reports the export once, with a stable id; an old or failed one reports nothing; a reporting failure changes nothing", async () => {
   const audio = join(dir, "worker-activity.wav");

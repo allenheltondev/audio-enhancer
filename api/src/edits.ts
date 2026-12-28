@@ -7,12 +7,32 @@
 //
 // An insert is silence added at a point of the original audio, before the word starting there. One
 // strictly inside a cut is dropped (it would sit in removed audio); one at a cut's edge is kept.
+//
+// A replacement plays part of a take, a passage recorded again, in place of a stretch of the original
+// audio (punch and roll). What that does to an export is worked out in renderPlan.ts, which both sides
+// use; here is only what makes one export differ from another.
 
 export interface Cut { start: number; end: number }
 export interface Insert { at: number; duration: number }
 
+/** A stretch of the original audio that part of a take plays in place of. Times are in seconds. */
+export interface Replacement {
+  id: string;
+  /** The selected take. Missing while none is. */
+  takeId?: string;
+  /** The stretch of the original audio that is replaced. */
+  original: Cut;
+  /** The part of the take that plays, which can be longer or shorter than what it replaces. */
+  trim: Cut;
+  /** Missing means the take plays as loud as it was recorded. */
+  gainDb?: number;
+  /** Missing means no fade. */
+  fadeInSeconds?: number;
+  fadeOutSeconds?: number;
+}
+
 /** Slack for times that went through rounding (the API and transcript keep milliseconds). */
-const EPSILON = 0.0005;
+export const EPSILON = 0.0005;
 
 /** The inserts that play: those not strictly inside a cut. Both lists must be sorted. */
 export function activeInserts(cuts: readonly Cut[], inserts: readonly Insert[]): Insert[] {
@@ -59,10 +79,24 @@ export function cutsDigest(cuts: readonly Cut[]): string {
   return editsDigest(cuts, []);
 }
 
-/** The fingerprint of cuts and inserts. With no inserts it equals cutsDigest, so exports made before inserts existed still match. */
-export function editsDigest(cuts: readonly Cut[], inserts: readonly Insert[]): string {
+/**
+ * Everything about replacements that changes the audio, in one fixed form: any change to one shows, the
+ * order they are listed in does not, and a missing gain or fade is the same as none.
+ */
+export function replacementInputs(replacements: readonly Replacement[]) {
+  return [...replacements].sort((a, b) => a.original.start - b.original.start).map((r) => [
+    r.id, r.takeId ?? null, r.original.start, r.original.end, r.trim.start, r.trim.end, r.gainDb ?? 0, r.fadeInSeconds ?? 0, r.fadeOutSeconds ?? 0,
+  ]);
+}
+
+/**
+ * The fingerprint of cuts, inserts and replacements. With no inserts it equals cutsDigest, and with no
+ * replacements what it was before they existed, so older exports still match.
+ */
+export function editsDigest(cuts: readonly Cut[], inserts: readonly Insert[], replacements: readonly Replacement[] = []): string {
   let text = JSON.stringify(cuts.map((cut) => [cut.start, cut.end]));
   if (inserts.length) text += JSON.stringify(inserts.map((insert) => [insert.at, insert.duration]));
+  if (replacements.length) text += JSON.stringify(replacementInputs(replacements));
   let hash = 0x811c9dc5; // FNV-1a, 32 bit
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return (hash >>> 0).toString(16).padStart(8, "0");

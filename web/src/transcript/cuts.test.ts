@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Word } from "../api/types";
-import { cutAt, cutsDigest, cutsFromDeleted, deletedFromCuts, editedDuration, findFillers, nextPlayableTime, toEditedTime, toOriginalTime } from "./cuts";
+import { cutAt, cutsDigest, cutsFromDeleted, deletedFromCuts, editedDuration, editsDigest, findFillers, nextPlayableTime, toEditedTime, toOriginalTime } from "./cuts";
 
 const w = (text: string, start: number, end: number): Word => ({ text, start, end });
 // 0:a 1:b 2:c 3:d 4:e, with gaps between them
@@ -104,5 +104,16 @@ describe("cutsDigest", () => {
     expect(cutsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }])).toBe("d397fd06");
     expect(cutsDigest([{ start: 1, end: 2 }])).not.toBe(cutsDigest([{ start: 1, end: 2.001 }]));
     expect(cutsDigest([])).toBe(cutsDigest([]));
+  });
+  it("matches the API's copy with takes too, and is what it was without any", () => {
+    const cuts = [{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }];
+    const inserts = [{ at: 3, duration: 0.5 }];
+    const retake = { id: "r1", takeId: "k1", original: { start: 4, end: 6.5 }, trim: { start: 0.25, end: 3 }, gainDb: -1.5, fadeInSeconds: 0.02, fadeOutSeconds: 0.05 };
+    // The same literals are asserted in api/test/captions.test.ts. The first two are from before there were takes.
+    expect(editsDigest(cuts, [], [])).toBe("d397fd06");
+    expect(editsDigest(cuts, inserts, [])).toBe("d08b0c46");
+    expect(editsDigest(cuts, inserts, [retake])).toBe("f794f674");
+    // What the API adds to say about the take is not part of the edit.
+    expect(editsDigest(cuts, inserts, [{ ...retake, takeDurationSeconds: 4, takeEnhanced: true }])).toBe("f794f674");
   });
 });

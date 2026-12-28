@@ -2,8 +2,13 @@
 //
 // Words the edit removed are dropped (the same rule the editor uses to show them as deleted), and the
 // rest are timed on the edited timeline, which is what the exported audio plays (added pauses included).
+//
+// An export with takes in it is timed by the plan its audio was rendered from. What was said in a part a
+// take replaced is not in the audio any more, so those words go too. Nothing transcribes takes, so what is
+// said in one is missing from the captions, which is better than showing words it may not say.
 
 import { activeInserts, deletedFromCuts, toEditedTime, type Cut, type Insert } from "./edits.js";
+import { outputSpan, type RenderPlan } from "./renderPlan.js";
 import type { Word } from "./transcript.js";
 
 const MAX_LINE = 42;
@@ -32,14 +37,25 @@ export function wrap(texts: readonly string[]): string[] | undefined {
 
 const endsSentence = (text: string) => /[.?!…]["'”’)\]]*$/.test(text);
 
-/** Groups kept words into cues: a new cue on a speaker change, a long pause, after a sentence, or when one is full. */
+/** The cues of the words an edit keeps. */
 export function cuesFor(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): Cue[] {
   const deleted = deletedFromCuts(words, cuts);
   const added = activeInserts(cuts, inserts);
-  const kept: Timed[] = words.filter((_, i) => !deleted.has(i)).map((word) => ({
+  return group(words.filter((_, i) => !deleted.has(i)).map((word) => ({
     text: word.text, start: toEditedTime(cuts, word.start, added), end: toEditedTime(cuts, word.end, added), speaker: word.speaker,
-  }));
+  })));
+}
 
+/** The cues of the words that still play in a plan. */
+export function cuesForPlan(words: readonly Word[], plan: Pick<RenderPlan, "segments">): Cue[] {
+  return group(words.flatMap((word) => {
+    const span = outputSpan(plan, word.start, word.end);
+    return span ? [{ text: word.text, ...span, speaker: word.speaker }] : [];
+  }));
+}
+
+/** Groups kept words into cues: a new cue on a speaker change, a long pause, after a sentence, or when one is full. */
+function group(kept: readonly Timed[]): Cue[] {
   const groups: Timed[][] = [];
   let current: Timed[] = [];
   for (const word of kept) {
@@ -72,7 +88,13 @@ export function srtTime(seconds: number): string {
 
 /** The .srt text, or "" when no words are left after the edit. */
 export function buildSrt(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): string {
-  return cuesFor(words, cuts, inserts)
-    .map((cue, i) => `${i + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.lines.join("\n")}\n`)
-    .join("\n");
+  return srt(cuesFor(words, cuts, inserts));
 }
+
+/** The .srt text of a plan's audio. */
+export function buildPlanSrt(words: readonly Word[], plan: Pick<RenderPlan, "segments">): string {
+  return srt(cuesForPlan(words, plan));
+}
+
+const srt = (cues: readonly Cue[]) =>
+  cues.map((cue, i) => `${i + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.lines.join("\n")}\n`).join("\n");

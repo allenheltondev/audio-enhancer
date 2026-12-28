@@ -57,6 +57,8 @@ export interface Track extends TrackBase {
   cuts: Cut[];
   /** Silences added by editing the transcript. Empty when none. */
   inserts: Insert[];
+  /** Stretches of the original audio that takes play in place of. Missing when none. */
+  replacements?: Replacement[];
   /** The latest export of the edited audio, if any. */
   export?: TrackExport;
   /** Proofreading of the transcript, which starts by itself once the transcript is READY. */
@@ -107,8 +109,10 @@ export interface TrackExport {
   format: ExportFormat;
   source: ExportSource;
   startedAt: string;
-  /** editsDigest() of the cuts and inserts the export renders; compare with the current one to see if it is out of date. */
+  /** editsDigest() of the edits the export renders; compare with the current one to see if it is out of date. */
   cutsDigest: string;
+  /** Why a FAILED export cannot be made from these edits. Missing when trying again may work. */
+  error?: string;
   /** Presigned downloads, present once READY. Captions only when the track had a transcript. */
   audioUrl?: string;
   captionsUrl?: string;
@@ -127,6 +131,27 @@ export interface Cut {
 export interface Insert {
   at: number;
   duration: number;
+}
+
+/**
+ * A stretch of the original audio that part of a take, the passage recorded again, plays in place of (punch
+ * and roll). Times are in seconds.
+ */
+export interface Replacement {
+  id: string;
+  /** The selected take. Missing while none is. */
+  takeId?: string;
+  /** Length of that take's audio. Missing when there is none to play. */
+  takeDurationSeconds?: number;
+  /** Whether that take has been enhanced, which an export of the enhanced recording needs. */
+  takeEnhanced?: boolean;
+  /** The stretch of the original audio that is replaced. */
+  original: Cut;
+  /** The part of the take that plays, which can be longer or shorter. */
+  trim: Cut;
+  gainDb?: number;
+  fadeInSeconds?: number;
+  fadeOutSeconds?: number;
 }
 
 /** What the transcript editor saves. */

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeTranscript } from "../src/transcript.js";
-import { CLAIM_STALE_MS, handle, resendNarrations, type Deps, type ExportJob, type HttpEvent, type NarrationUpdate, type ProofreadJob, type Track, type TranscribeJobStatus } from "../src/app.js";
-import { cutsDigest, editsDigest } from "../src/edits.js";
+import { CLAIM_STALE_MS, handle, resendNarrations, type Deps, type ExportJob, type HttpEvent, type NarrationUpdate, type ProofreadJob, type Take, type Track, type TranscribeJobStatus } from "../src/app.js";
+import { cutsDigest, editsDigest, type Replacement } from "../src/edits.js";
 import { BookedError, type Booked, type BlogPostWithText } from "../src/booked.js";
 
 function world() {
@@ -541,6 +541,89 @@ test("export: another user cannot export or see a track", async () => {
   assert.equal((await call("bob", exportRoute, { trackId: "track-1", body: { format: "mp3" } })).status, 404);
   assert.equal((await call(undefined, exportRoute, { trackId: "track-1", body: { format: "mp3" } })).status, 401);
   assert.equal(exported.length, 0);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Takes
+
+const retake: Replacement = { id: "r1", takeId: "k1", original: { start: 1, end: 2 }, trim: { start: 0.5, end: 3 }, gainDb: 1.5 };
+const TAKES: Take[] = [
+  { takeId: "k1", rawKey: "raw/alice/track-1/takes/k1.wav", enhancedKey: "enhanced/k1.out", duration: 4 },
+  { takeId: "k2", rawKey: "raw/alice/track-1/takes/k2.wav", duration: 5 },
+];
+/** An uploaded recording with a take in place of its second second, as it is stored. */
+async function withTakes() {
+  const w = await uploaded();
+  const change = (fields: Partial<Track>) => { w.tracks.set("alice/track-1", { ...w.tracks.get("alice/track-1")!, ...fields }); };
+  change({ replacements: [retake], takes: TAKES, transcriptStatus: "READY", duration: 10 });
+  const row = async () => (await w.call("alice", "GET /tracks")).body.tracks[0];
+  const track = async () => (await w.call("alice", "GET /tracks/{trackId}", { trackId: "track-1" })).body.track;
+  return { ...w, change, row, track };
+}
+
+test("takes: the track says what each replacement plays, and keeps where the audio is to itself", async () => {
+  const { track, change, call } = await withTakes();
+  assert.deepEqual((await track()).replacements, [{ ...retake, takeDurationSeconds: 4, takeEnhanced: true }]);
+  const shown = JSON.stringify(await track());
+  assert.ok(!shown.includes("takes/") && !shown.includes("enhanced/k1") && !shown.includes("rawKey"), "no storage keys");
+  change({ replacements: [{ ...retake, takeId: "k2" }, { ...retake, id: "r2", takeId: "gone", original: { start: 5, end: 6 } }] });
+  assert.deepEqual((await track()).replacements.map((r: Record<string, unknown>) => [r.takeId, r.takeDurationSeconds, r.takeEnhanced]), [["k2", 5, false], ["gone", undefined, false]]);
+  // Saving the transcript's edits leaves them alone.
+  await call("alice", "PUT /tracks/{trackId}/edits", { trackId: "track-1", body: { cuts: [{ start: 8, end: 9 }] } });
+  assert.equal((await track()).replacements.length, 2);
+  change({ replacements: undefined, takes: undefined });
+  assert.deepEqual((await track()).replacements, [], "none on a recording from before there were any");
+});
+
+test("takes: an export is of the takes selected when it starts, and out of date once one changes", async () => {
+  const { call, change, row, track } = await withTakes();
+  const started = await call("alice", exportRoute, { trackId: "track-1", body: { format: "wav" } });
+  assert.equal(started.body.track.export.cutsDigest, editsDigest([], [], [retake]));
+  assert.notEqual(started.body.track.export.cutsDigest, cutsDigest([]));
+  const stored = (await track()).export;
+  change({ export: { ...stored, exportId: "track-2", audioKey: "exports/alice/track-1/track-2.wav", status: "READY" } });
+  assert.equal((await row()).exportCurrent, true);
+  for (const other of [{ takeId: "k2" }, { trim: { start: 0.5, end: 2.9 } }, { original: { start: 1, end: 2.1 } }, { gainDb: 0 }, { fadeInSeconds: 0.1 }, { fadeOutSeconds: 0.1 }]) {
+    change({ replacements: [{ ...retake, ...other }] });
+    assert.equal((await row()).exportCurrent, false, JSON.stringify(other));
+  }
+  change({ replacements: [structuredClone(retake)] });
+  assert.equal((await row()).exportCurrent, true, "back to what was exported");
+});
+
+test("takes: the list counts them in the length after edits", async () => {
+  const { change, row } = await withTakes();
+  assert.deepEqual([(await row()).edited, (await row()).editedDuration], [true, 11.5], "10 s, less the 1 s replaced, plus 2.5 s of the take");
+  // A pause added inside what was replaced is gone with it; one at its edge still plays.
+  change({ cuts: [{ start: 4, end: 5 }], inserts: [{ at: 1.5, duration: 3 }, { at: 2, duration: 0.5 }] });
+  assert.equal((await row()).editedDuration, 11);
+});
+
+test("takes: publishing does not reuse an export with another take, and passes on why one could not be made", async () => {
+  const { call, change, deps, exported, track } = await withTakes();
+  const published: string[] = [];
+  deps.publisher = { async publish(sourceKey) { published.push(sourceKey); return "https://pub.example/studio.mp3"; } };
+  change({ status: "UPLOADED", post: { contentId: "c-2", title: "T", url: null, slug: "studio" } });
+  const publishRoute = "POST /tracks/{trackId}/publish";
+  const finish = async (fields: Partial<NonNullable<Track["export"]>>) => change({ export: { ...(await deps.tracks.get("alice", "track-1"))!.export!, ...fields } });
+
+  await call("alice", publishRoute, { trackId: "track-1" });
+  await finish({ status: "READY" });
+  assert.equal((await track()).publication.status, "DONE");
+  assert.equal((await call("alice", publishRoute, { trackId: "track-1" })).status, 200, "the same takes: the same file");
+  assert.equal(exported.length, 1);
+
+  change({ replacements: [{ ...retake, takeId: "k2" }] });
+  assert.equal((await call("alice", publishRoute, { trackId: "track-1" })).status, 202);
+  assert.equal(exported.length, 2, "another take: rendered again");
+  const reason = "The take for 0:01.0 to 0:02.0 is missing or cannot be played. Choose another take, or record that part again.";
+  await finish({ status: "FAILED", error: reason });
+  const failed = await track();
+  assert.equal(failed.export.error, reason);
+  assert.deepEqual([failed.publication.status, failed.publication.error], ["FAILED", reason]);
+  // The next attempt starts without the old reason.
+  const again = await call("alice", exportRoute, { trackId: "track-1", body: { format: "mp3" } });
+  assert.deepEqual([again.body.track.export.status, again.body.track.export.error], ["RUNNING", undefined]);
 });
 
 // ---------------------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Container, EmptyState, ErrorState, Skeleton, Spinner } from "@readysetcloud/ui";
-import type { ApiClient, Track } from "../api/types";
+import type { ApiClient, Replacement, Track } from "../api/types";
 import { useTrack, useTranscript, type Action } from "../api/useTrack";
 import { PlayerBar } from "../player/PlayerBar";
 import { usePlayer } from "../player/usePlayer";
@@ -19,6 +19,8 @@ import { nextStep, type NextStep, type NextTarget } from "./nextStep";
 import { PostLink } from "./PostLink";
 import { BackIcon, CheckIcon, DownloadIcon, LinkIcon, PenIcon, SparkleIcon, TextIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
+
+const NO_REPLACEMENTS: readonly Replacement[] = [];
 
 export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string }) {
   const { track, loadError, reload, run, pending, actionError, revertCorrections, setPost } = useTrack(api, trackId);
@@ -51,7 +53,8 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
   }, [suggestions.edits]);
   const proofreading = track?.transcriptStatus === "READY" && track.proofreadStatus === "RUNNING";
   const openSuggestions = suggestions.edits.filter((edit) => !isCut(edit, edits.deleted));
-  const currentDigest = editsDigest(edits.cuts, edits.inserts);
+  const replacements = track?.replacements ?? NO_REPLACEMENTS;
+  const currentDigest = editsDigest(edits.cuts, edits.inserts, replacements);
   /** Whether the edits moved on from what was published, or exported where publishing is off. */
   const outdated = track?.publishEnabled
     ? !!track.publication?.cutsDigest && track.publication.cutsDigest !== currentDigest
@@ -159,7 +162,7 @@ export function TrackPage({ api, trackId }: { api: ApiClient; trackId: string })
               )}
               {openPanel === "export" && track.rawUrl && (
                 <div className="status-panel">
-                  <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} saveState={edits.saveState}
+                  <ExportPanel track={track} cuts={edits.cuts} inserts={edits.inserts} replacements={replacements} duration={player.duration} saveState={edits.saveState}
                     pending={!!pending.export} error={actionError.export} start={(options) => void run("export", options)}
                     publish={() => void run("publish")} publishPending={!!pending.publish} publishError={actionError.publish} />
                 </div>

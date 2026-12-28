@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildSrt, cuesFor, srtTime, wrap } from "../src/captions.js";
-import { activeInserts, cutsDigest, deletedFromCuts, editsDigest, toEditedTime } from "../src/edits.js";
+import { buildPlanSrt, buildSrt, cuesFor, cuesForPlan, srtTime, wrap } from "../src/captions.js";
+import { activeInserts, cutsDigest, deletedFromCuts, editsDigest, toEditedTime, type Cut, type Insert } from "../src/edits.js";
+import { outputSpan, planReplacementRender, type PlannedReplacement } from "../src/renderPlan.js";
 import type { Word } from "../src/transcript.js";
 
 const w = (text: string, start: number, end: number, speaker = "spk_0"): Word => ({ text, start, end, confidence: 1, speaker });
@@ -31,6 +32,56 @@ test("edits: inserts in the copies of the web app's rules: time shift, dropped i
   assert.equal(editsDigest([{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }], []), "d397fd06", "no inserts: the cut digest");
   assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), cutsDigest(cuts));
   assert.notEqual(editsDigest(cuts, [{ at: 3, duration: 0.5 }]), editsDigest(cuts, [{ at: 3, duration: 0.6 }]));
+});
+
+test("edits: the digest covers which take plays and how, and is what it was without any", () => {
+  const cuts = [{ start: 1.5, end: 2.25 }, { start: 12.4, end: 14.95 }];
+  const inserts = [{ at: 3, duration: 0.5 }];
+  const retake = { id: "r1", takeId: "k1", original: { start: 4, end: 6.5 }, trim: { start: 0.25, end: 3 }, gainDb: -1.5, fadeInSeconds: 0.02, fadeOutSeconds: 0.05 };
+  // The same literals are asserted in web/src/transcript/cuts.test.ts. The first two are from before there were takes.
+  assert.equal(editsDigest(cuts, [], []), "d397fd06");
+  assert.equal(editsDigest(cuts, inserts, []), "d08b0c46");
+  assert.equal(editsDigest(cuts, inserts, [retake]), "f794f674");
+  const later = { ...retake, id: "r2", original: { start: 8, end: 9 } };
+  assert.equal(editsDigest([], [], [later, retake]), editsDigest([], [], [retake, later]), "the order they are saved in does not matter");
+});
+
+/** The plan of a 10 s recording with these edits. */
+function planOf(replacements: Partial<PlannedReplacement>[], cuts: Cut[] = [], inserts: Insert[] = []) {
+  const plan = planReplacementRender({ durationSeconds: 10, sampleRate: 48000, format: "wav", source: "raw", cuts, inserts,
+    replacements: replacements.map((r, i) => ({ id: `r${i}`, takeId: "k", takeDurationSeconds: 9, original: { start: 2, end: 4 }, trim: { start: 0, end: 3 }, ...r })) });
+  if (!plan.ok) throw new Error(plan.message);
+  return plan;
+}
+
+test("srt: words after a take move by how much longer or shorter it is; the words it replaced are gone", () => {
+  const words = [w("One.", 0.5, 0.9), w("Two.", 2.1, 2.9), w("Three.", 3.2, 3.9), w("Four.", 4.0, 4.8)];
+  assert.equal(buildPlanSrt(words, planOf([{}])), [
+    "1", "00:00:00,500 --> 00:00:01,200", "One.", "",
+    "2", "00:00:05,000 --> 00:00:05,800", "Four.", "",
+  ].join("\n"));
+  assert.equal(cuesForPlan(words, planOf([{ trim: { start: 1, end: 1.5 } }]))[1]!.start, 2.5, "a shorter take brings them forward");
+  // With a pause added before "Four." and a cut before the take, all three count.
+  assert.equal(cuesForPlan(words, planOf([{}], [{ start: 1, end: 1.5 }], [{ at: 4, duration: 0.25 }]))[1]!.start, 4.75);
+  assert.equal(buildPlanSrt(words, planOf([{ original: { start: 0, end: 10 } }])), "", "all of it replaced: nothing left to caption");
+});
+
+test("srt: a word a take cuts into is timed by what is left of it", () => {
+  const plan = planOf([{}]); // 2 to 4 s replaced by 3 s
+  assert.deepEqual(outputSpan(plan, 1.5, 2.5), { start: 1.5, end: 2 }, "up to the take");
+  assert.deepEqual(outputSpan(plan, 3.5, 4.5), { start: 5, end: 5.5 }, "from where the recording is back");
+  assert.deepEqual(outputSpan(plan, 1.5, 4.5), { start: 1.5, end: 5.5 }, "around it");
+  assert.equal(outputSpan(plan, 2, 4), undefined);
+  assert.equal(outputSpan(plan, 1.9998, 4.0003), undefined, "rounding does not bring a word back");
+  // A word with no length is there or it is not.
+  assert.deepEqual([outputSpan(plan, 1, 1), outputSpan(plan, 3, 3), outputSpan(plan, 4, 4)], [{ start: 1, end: 1 }, undefined, { start: 5, end: 5 }]);
+});
+
+test("srt: a plan without takes gives the captions the edit gives", () => {
+  const words = Array.from({ length: 22 }, (_, i) => w(i % 4 === 3 ? `w${i}.` : `w${i}`, i * 0.44 + 0.05, i * 0.44 + 0.4));
+  const cuts = [{ start: 0.93, end: 1.81 }, { start: 4, end: 4.2 }, { start: 7.09, end: 8.41 }];
+  const inserts = [{ at: 2.25, duration: 1.5 }, { at: 7.5, duration: 3 }, { at: 8.41, duration: 0.3 }];
+  assert.equal(buildPlanSrt(words, planOf([], cuts, inserts)), buildSrt(words, cuts, inserts));
 });
 
 test("srt: added pauses shift the captions after them; one inside deleted words does not", () => {

@@ -1,9 +1,11 @@
 // Export: render the saved edits to an MP3 or WAV (plus captions when there is a transcript) and download it.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, SegmentedControl, Spinner } from "@readysetcloud/ui";
-import type { Cut, ExportFormat, ExportSource, Insert, Track } from "../api/types";
+import type { Cut, ExportFormat, ExportSource, Insert, Replacement, Track } from "../api/types";
 import type { ExportOptions } from "../api/useTrack";
+import { planExport } from "../punchroll/exportPlan";
 import { editsDigest } from "../transcript/cuts";
+import { formatTime } from "../transcript/timeline";
 import type { SaveState } from "../transcript/useEdits";
 import { CheckIcon, DownloadIcon, LinkIcon, UploadIcon } from "./icons";
 import { formatDate } from "./TrackList";
@@ -13,6 +15,9 @@ interface Props {
   /** The edits as they are now, to tell whether the latest export still matches them. */
   cuts: readonly Cut[];
   inserts: readonly Insert[];
+  replacements: readonly Replacement[];
+  /** The recording's length in seconds, 0 until the player knows it. */
+  duration: number;
   saveState: SaveState;
   pending: boolean;
   error?: string;
@@ -24,14 +29,18 @@ interface Props {
 
 const SOURCE_NAMES: Record<ExportSource, string> = { enhanced: "enhanced", raw: "original" };
 
-export function ExportPanel({ track, cuts, inserts, saveState, pending, error, start, publish, publishPending, publishError }: Props) {
+export function ExportPanel({ track, cuts, inserts, replacements, duration, saveState, pending, error, start, publish, publishPending, publishError }: Props) {
   const latest = track.export;
   const enhanced = track.status === "ENHANCED";
   const [format, setFormat] = useState<ExportFormat>(latest?.format ?? "mp3");
   const [chosenSource, setSource] = useState<ExportSource>();
   const source = chosenSource ?? (enhanced ? "enhanced" : "raw");
   const running = latest?.status === "RUNNING";
-  const outdated = !!latest && latest.cutsDigest !== editsDigest(cuts, inserts);
+  const digest = editsDigest(cuts, inserts, replacements);
+  const outdated = !!latest && latest.cutsDigest !== digest;
+  const plan = useMemo(() => planExport({ duration, format, source, cuts, inserts, replacements }), [duration, format, source, cuts, inserts, replacements]);
+  /** Why the worker would turn these edits down: starting the export is no use until that is put right. */
+  const refused = plan?.ok === false ? plan.message : undefined;
   // The export renders the edits saved on the server, so wait for the latest ones to land.
   const unsaved = saveState === "saving" || saveState === "failed";
   const base = track.filename.replace(/\.[^.]*$/, "");
@@ -48,13 +57,19 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
             options={(["enhanced", "raw"] as const).map((key) => ({ value: key, label: key === "enhanced" ? "Enhanced" : "Original", disabled: running }))} />
         )}
         <Button variant={!latest || outdated || latest.status === "FAILED" ? "primary" : "secondary"}
-          loading={pending || running} disabled={unsaved}
-          title={unsaved ? "Waiting for your edits to save" : undefined}
+          loading={pending || running} disabled={unsaved || !!refused}
+          title={unsaved ? "Waiting for your edits to save" : refused}
           onClick={() => start(enhanced ? { format, source } : { format })}>
           {!(pending || running) && <DownloadIcon />} {!latest || running ? "Export" : latest.status === "FAILED" ? "Try again" : "Export again"}
         </Button>
       </div>
 
+      {refused ? <Alert variant="error">{refused}</Alert> : plan?.ok && (
+        <p className="job-state">
+          Includes {replacements.length} re-recorded part{replacements.length === 1 ? "" : "s"}; the file comes to {formatTime(plan.outputDurationSeconds)}.
+          {track.transcriptStatus === "READY" && ` The captions leave out what is said in ${replacements.length === 1 ? "it" : "them"}.`}
+        </p>
+      )}
       {!latest ? (
         <p className="job-state">
           Download the edited recording{track.transcriptStatus === "READY" ? ", with captions," : ""} as one file. It includes your edits as they are when you start it,
@@ -67,7 +82,7 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
             : "Long recordings can take a few minutes."}</span>
         </p>
       ) : latest.status === "FAILED" ? (
-        <Alert variant="error">The export failed. Trying again often works.</Alert>
+        !refused && <Alert variant="error">The export failed. {latest.error ?? "Trying again often works."}</Alert>
       ) : (
         <>
           <p className="job-state job-state-done" role="status">
@@ -81,7 +96,7 @@ export function ExportPanel({ track, cuts, inserts, saveState, pending, error, s
         </>
       )}
       {track.publishEnabled && (
-        <Publish track={track} outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== editsDigest(cuts, inserts)}
+        <Publish track={track} outdated={!!track.publication?.cutsDigest && track.publication.cutsDigest !== digest}
           disabled={unsaved || (running && track.publication?.status !== "PENDING")} pending={publishPending} error={publishError} publish={publish} />
       )}
       {saveState === "failed" && <Alert variant="error">Your latest edits did not save. Retry saving them before exporting.</Alert>}

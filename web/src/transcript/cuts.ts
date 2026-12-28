@@ -23,7 +23,7 @@
 import type { Cut, Edits, Insert, Word } from "../api/types";
 
 /** Slack for times that went through rounding (the API and transcript keep milliseconds). */
-const EPSILON = 0.0005;
+export const EPSILON = 0.0005;
 
 /**
  * The cut list for a set of deleted words. A run of deleted words is cut from its first word's
@@ -213,7 +213,8 @@ export interface EditState {
 
 export const EMPTY_STATE: EditState = { deleted: new Set(), pauses: new Map(), inserts: new Map(), manual: [] };
 
-const ms = (x: number) => Math.round(x * 1000) / 1000;
+/** A time rounded to the millisecond, as times are saved. */
+export const ms = (x: number) => Math.round(x * 1000) / 1000;
 /** Two saved times that mean the same point: both went through millisecond rounding. */
 const near = (a: number, b: number) => Math.abs(a - b) <= 0.0015;
 

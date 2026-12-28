@@ -4,7 +4,6 @@
 // rest are timed on the edited timeline, which is what the exported audio plays (added pauses included).
 
 import { activeInserts, deletedFromCuts, toEditedTime, type Cut, type Insert } from "./edits.js";
-import type { Word } from "./transcript.js";
 
 const MAX_LINE = 42;
 const MAX_CUE_SECONDS = 7;
@@ -13,6 +12,7 @@ const PAUSE_SECONDS = 1;
 /** Very short cues are held a little longer when the next one does not start right away. */
 const MIN_CUE_SECONDS = 0.7;
 
+/** What captions need of a word. */
 interface Timed { text: string; start: number; end: number; speaker?: string }
 interface Cue { start: number; end: number; lines: string[] }
 
@@ -33,7 +33,7 @@ export function wrap(texts: readonly string[]): string[] | undefined {
 const endsSentence = (text: string) => /[.?!…]["'”’)\]]*$/.test(text);
 
 /** Groups kept words into cues: a new cue on a speaker change, a long pause, after a sentence, or when one is full. */
-export function cuesFor(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): Cue[] {
+export function cuesFor(words: readonly Timed[], cuts: readonly Cut[], inserts: readonly Insert[] = []): Cue[] {
   const deleted = deletedFromCuts(words, cuts);
   const added = activeInserts(cuts, inserts);
   const kept: Timed[] = words.filter((_, i) => !deleted.has(i)).map((word) => ({
@@ -71,7 +71,7 @@ export function srtTime(seconds: number): string {
 }
 
 /** The .srt text, or "" when no words are left after the edit. */
-export function buildSrt(words: readonly Word[], cuts: readonly Cut[], inserts: readonly Insert[] = []): string {
+export function buildSrt(words: readonly Timed[], cuts: readonly Cut[], inserts: readonly Insert[] = []): string {
   return cuesFor(words, cuts, inserts)
     .map((cue, i) => `${i + 1}\n${srtTime(cue.start)} --> ${srtTime(cue.end)}\n${cue.lines.join("\n")}\n`)
     .join("\n");

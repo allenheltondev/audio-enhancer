@@ -306,6 +306,23 @@ address is this app's own with `booked` for `audio` (`audio.<domain>` to `booked
 `VITE_BOOKED_URL` at build time to point elsewhere. Booked opens the recorder on a post with
 `#/record/<contentId>` and a recording with `#/tracks/<trackId>`.
 
+## Captions of replaced passages
+
+Punch and roll replaces a passage of a recording with a new take, and `web/src/punchroll/` keeps the words and
+captions in step with that. It is not on screen yet: the app has no way to accept a take.
+
+- An accepted take is uploaded like any recording, so the API transcribes and proofreads it by itself.
+  `useReplacementCaptions` waits for its words, and `CaptionStatus` shows the takes still being transcribed and
+  the ones that failed, each with *Retry*.
+- The take's words stand where the passage began, cut to the part of the take that is used (its `trim`).
+  Everything after moves by how much longer or shorter that is than the passage, and by the added pauses before
+  it. An original word at the edge of the passage keeps what is outside it. The editor's cuts leave their words
+  out, and a pause strictly inside a replaced passage is ignored, as it is inside a cut.
+- Captions are never partly updated. While a take's words are missing, failed or from an earlier version of the
+  edit, or two replacements overlap, the original words stand, `captionsReady` is false and `captionFile` writes no
+  `.srt`. Words are kept by recording, so an answer that arrives late for a passage recorded again is not used.
+- Leaving a take out brings back the original words and their times.
+
 ## Run the web app
 
 `web/` is a React + Vite app: upload, enhance, transcribe, and play a track with its transcript

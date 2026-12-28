@@ -146,7 +146,8 @@ export function useRecorder(post?: { contentId: string; title: string }): Record
         if (!wanted || !(error instanceof DOMException) || (error.name !== "OverconstrainedError" && error.name !== "NotFoundError")) throw error;
         stream = await navigator.mediaDevices.getUserMedia({ audio: audio("") });
       }
-      if (closed) return;
+      // Left while the browser was asking: the microphone that arrives must not stay open.
+      if (closed) { stream.getTracks().forEach((track) => track.stop()); return; }
       context = new AudioContext();
       await context.audioWorklet.addModule(workletUrl);
       if (closed) return;

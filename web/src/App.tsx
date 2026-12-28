@@ -4,14 +4,16 @@ import { RecordPage } from "./components/RecordPage";
 import { TrackList, forgetTracks } from "./components/TrackList";
 import { TrackPage } from "./components/TrackPage";
 import { appServices, bookedBaseUrl } from "./booked";
-import { parseRoute, useHash } from "./router";
+import { RetakePage } from "./punchroll/RetakePage";
+import { isRetake, parseRoute, useHash } from "./router";
 import type { Services } from "./services";
 
 const services = appServices(bookedBaseUrl(location.hostname, import.meta.env.VITE_BOOKED_URL));
 
 export function App({ services: { api, auth, mock } }: { services: Services }) {
   const { signedIn, user, signOut } = auth.useAuth();
-  const route = parseRoute(useHash());
+  const hash = useHash();
+  const route = parseRoute(hash);
   const name = [user.given_name, user.family_name].filter(Boolean).join(" ") || undefined;
 
   // Signed in on a sign-in screen (just now, or from another tab or RSC app): go to the recordings.
@@ -35,7 +37,7 @@ export function App({ services: { api, auth, mock } }: { services: Services }) {
             onDone={() => { if (route.name === "auth") location.replace("#/"); }} />
         </Container>
       ) : route.name === "track" ? (
-        <TrackPage key={route.trackId} api={api} trackId={route.trackId} />
+        isRetake(hash) ? <RetakePage key={route.trackId} api={api} trackId={route.trackId} /> : <TrackPage key={route.trackId} api={api} trackId={route.trackId} />
       ) : route.name === "record" ? (
         <RecordPage key={route.contentId ?? ""} api={api} contentId={route.contentId} />
       ) : (

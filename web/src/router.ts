@@ -16,6 +16,8 @@ export function parseRoute(hash: string): Route {
 }
 
 export const trackHref = (trackId: string) => `#/tracks/${encodeURIComponent(trackId)}`;
+/** Whether the address is a track's retake page, "#/tracks/<id>/retake", which parseRoute reads as the track. */
+export const isRetake = (hash: string) => /^#\/tracks\/[^/?#]+\/retake\/?$/.test(hash);
 export const recordHref = (contentId?: string) => (contentId ? `#/record/${encodeURIComponent(contentId)}` : "#/record");
 
 const subscribe = (listener: () => void) => {

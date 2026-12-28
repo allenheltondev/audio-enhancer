@@ -380,9 +380,73 @@ then `npm run dev`. `npm run build` writes a static site to `web/dist`. The stac
 `http://localhost:5173` as well as the deployed web origin. `cd web; npm run verify` typechecks, runs the
 unit tests and builds.
 
+### Retake a passage (punch and roll)
+
+`#/tracks/<trackId>/retake` records part of a recording again (nothing in the app links to it yet). Choose
+the passage in the transcript, record as many takes of it as you like, trim them and compare them with what
+was there, and use one: it takes the passage's place, and everything after it moves by the difference in
+length. *Export* makes a WAV of the result (48 kHz, 16-bit mono, faded for 5 ms on either side of a join) and
+its captions. *Revert to the original* undoes it exactly and keeps the takes.
+
+- Nothing on the server changes. The takes and what was done with them are kept in the browser (IndexedDB), so
+  a reload carries on where it was. To go on with the result, upload the exported WAV as a new recording.
+- It works on the original audio: not enhanced, and without the edits made on the recording's own page. All of
+  it is held in memory, so recordings are limited to 15 minutes. A take goes in at the level it was recorded.
+- Takes are not transcribed. Their captions are the text under *What you'll say*, spread over the part of the
+  take that has speech in it.
+
+What can be selected, trimmed and committed, and what that does to lengths and captions, is `RetakeWorkflow` in
+`web/src/punchroll/retakeWorkflow.ts`. It knows nothing of audio or the browser.
+
+**On this computer.** The journey records two different takes, trims, compares and commits, reloads, exports
+and reverts, and meets a blocked microphone on the way. It is automated twice, and both read the exported WAV and
+captions back and check them against times worked out separately from the app's code:
+
+```powershell
+cd web; npm install
+npx vitest run src/punchroll   # the rules, the exported files and the journey, with a mock microphone and storage
+npm run journey                # the journey on the page itself, in Chrome or Edge: about 20 seconds
+npm run dev:mock               # by hand: http://localhost:5173/#/tracks/t-episode-12/retake
+```
+
+`npm run journey` starts mock mode itself and brings its own microphone sound, so it needs no audio hardware. It
+needs Node 22 or later and an installed Chrome or Edge; set `CHROME_PATH` if it does not find yours. To watch it,
+run `node scripts/retake-journey.mjs --show`. CI does not run it. CI does run the tests above, which are part of
+`npm run verify`.
+
+**On real devices.** A synthetic microphone cannot show how real ones behave. Go through this list on a laptop
+with its own microphone, with a USB or Bluetooth one, on an Android phone (Chrome) and on an iPhone (Safari), and
+write down the device, system and browser with the result. Browsers only give the microphone to pages on HTTPS
+or `localhost`, so on a phone use a deployed app (staging will do) and a short recording that is transcribed. An
+Android phone on USB can also use mock mode: run `npx vite --mode mock --host 127.0.0.1` and
+`adb reverse tcp:5173 tcp:5173`, and open `http://localhost:5173` on the phone.
+
+- [ ] **Permission.** Opening the page does not ask for the microphone; *Open the microphone* does. Block it: the
+  page says so, and the passage and takes are still there. Allow it in the browser's settings for the site,
+  press *Try again* (or reload, if the browser wants that) and record.
+- [ ] **The right microphone.** With two connected, choose each in the list and tap it: the level moves.
+- [ ] **Two takes.** Record the passage twice, differently. Each plays back whole, from the first word to the
+  last, without gaps or crackle and at the right pitch.
+- [ ] **Trim and compare.** Trim a take to just around its words. It plays only that part, and the length
+  shown is the player's.
+- [ ] **Commit.** Use each take in turn, export, and listen across both joins on headphones: it is the take you
+  chose, there is no click, and nothing around it is cut off or said twice.
+- [ ] **Files.** Open the WAV and the `.srt` together in a player such as VLC. The captions are in step after the
+  retake as well as before it.
+- [ ] **Reload.** Reload, then close the browser and come back. The passage, takes, trims and the take in use are
+  all there, and the takes still play.
+- [ ] **Interruptions.** During a take, lock the phone, get a call or switch apps; during another, unplug the
+  microphone or turn it off. *Finish take* keeps what was recorded until then. The next take records after
+  *Close the microphone* and *Open the microphone*.
+- [ ] **Letting go.** The browser's recording indicator goes off with *Close the microphone*, and when you leave
+  the page.
+- [ ] **Revert.** *Revert to the original* and export: it is as long as it was at the start, and is the original
+  throughout.
+
 ## Tests
 
 ```powershell
 cd api; npm install; npm run verify            # API logic, proofreading (with a fake model), captions, and rendering (runs ffmpeg if installed)
+cd web; npm install; npm run verify            # web app logic; `npm run journey` for the retake page in a real browser
 pip install pytest httpx; pytest tests         # server wrapper (in the .venv from setup-local)
 ```

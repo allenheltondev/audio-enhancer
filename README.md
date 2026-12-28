@@ -380,6 +380,53 @@ then `npm run dev`. `npm run build` writes a static site to `web/dist`. The stac
 `http://localhost:5173` as well as the deployed web origin. `cd web; npm run verify` typechecks, runs the
 unit tests and builds.
 
+## Audio inspection
+
+`web/src/inspection/` has two parts of inspecting a recording for long silences, repeated passages, clipping and
+the like: a score for the detector, and the review its findings go through. Both are plain TypeScript; no
+detector and no screen is connected to them yet.
+
+### Scoring a detector
+
+`scoreDetections(predicted, labeled, options?)` compares what a detector predicted with what a person labeled, both
+as lists of `{id, category, interval: {startSeconds, endSeconds}, trackId?}`. A prediction can only find a label of
+its own category and, when both name a track, on the same track. The rule is fixed, so scores from different runs
+compare:
+
+- A label with a length is found at an intersection over union of 0.5 or more (`SCORING_OVERLAP_THRESHOLD`).
+- A label without one is a point event, such as a click. It is found by a prediction that starts within 0.25 s of
+  it (`SCORING_TIMING_TOLERANCE_SECONDS`), however long the prediction is.
+- Matching is one to one, the best pair first; equally good pairs go by id. So a second detection of the same
+  event is a false positive.
+
+The result is plain JSON: `tp`, `fp`, `fn`, `precision`, `recall`, `f1` and `timingErrorSeconds` for each category
+(`classes`) and for all of them (`overall`), the `matches`, and the ids left over on either side. The timing error
+is how far the matches' starts are off, early or late alike, as `count`, `mean`, `median` and `max`. A ratio with
+nothing to divide by is `null`, not 0, such as the recall of a category nobody labeled. `cleanTracks` counts the
+false positives on the recordings listed in the option `cleanTrackIds`, the ones with nothing wrong in them.
+
+To score a JSON file with `predicted`, `labeled` and any options in it (Node 24 runs the TypeScript as it is):
+
+```powershell
+cd web
+node -e "import('./src/inspection/scoring.ts').then(({ scoreDetections }) => { const run = JSON.parse(fs.readFileSync('run.json')); console.log(JSON.stringify(scoreDetections(run.predicted, run.labeled, run), null, 2)); })"
+```
+
+### Reviewing the findings
+
+`ReviewJourney` is the review as a state machine: `scan`, then for each finding `previewCorrection` and
+`applyPreview`, or `dismiss`. `undo` takes corrections back, the latest first, and `rescan` replaces the findings
+but keeps what was decided about the ones still there. A silence is trimmed to 0.3 s and a repeated passage is cut
+out, as a cut list like the transcript editor's; anything else needs fresh audio. A step that cannot be done says
+why and what to do instead, and changes nothing.
+
+The tests take mock mode's sample recording from scan to rescan, and check the scoring rule:
+
+```powershell
+cd web; npm ci
+npm test -- src/inspection
+```
+
 ## Tests
 
 ```powershell
